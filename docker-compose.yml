@@ -1,0 +1,21 @@
+name: vpa-observer
+
+services:
+  vpa-observer:
+    build: .
+    image: vpa-observer:latest
+    container_name: vpa-observer
+    restart: unless-stopped
+    user: "1026:101"
+    ports:
+      - "127.0.0.1:8050:8050"
+    environment:
+      - TZ=Asia/Taipei
+      # - FINMIND_TOKEN=
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
