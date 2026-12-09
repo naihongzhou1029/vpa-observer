@@ -47,6 +47,10 @@
 - `./devops.sh logs`：即時追蹤背景服務日誌（`.run/vpa-observer.log`）
 - `./devops.sh sync [SYMBOL]`：手動同步全部觀察清單或指定標的的各週期資料
 
+### 版本號
+
+版本號維護於專案根目錄的 `VERSION` 檔（例如 `1.0.0`）。後端啟動時讀取並提供 `GET /api/version`，前端據此更新瀏覽器分頁標題與頂端品牌名稱的版本標籤；`./devops.sh redeploy` 也會把版本寫入系統應用程式捷徑（macOS `CFBundleDisplayName` 與 `CFBundleVersion`、Linux `.desktop` 的 `Name` 與 `Version`）。改版只需編輯 `VERSION` 後重新部署。
+
 ## 代號查詢格式
 
 系統底層串接 Yahoo Finance 行情資料，查詢框支援以下格式：
@@ -59,7 +63,7 @@
 
 ## 專案目錄結構
 
-- `backend/main.py`：FastAPI 入口、靜態檔案掛載與 REST API 端點（`/api/watchlist`、`/api/bars`、`/api/sync`、`/api/status`）
+- `backend/main.py`：FastAPI 入口、靜態檔案掛載與 REST API 端點（`/api/watchlist`、`/api/bars`、`/api/sync`、`/api/status`、`/api/version`）
 - `backend/fetcher.py`：代號正規化 `normalize_symbol()`、Yahoo Finance / FinMind 抓取、指數補量與週／月 K 聚合
 - `backend/vpa.py`：20MA 量能分級與單根 VPA 異常訊號引擎 `analyze_vpa()`
 - `backend/db.py`：SQLite 資料表初始化與觀察清單／OHLCV 讀寫

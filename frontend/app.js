@@ -40,10 +40,12 @@
   const tagFilterBar = document.getElementById("tag-filter-bar");
   const symbolForm = document.getElementById("symbol-form");
   const symbolInput = document.getElementById("symbol-input");
+  const symbolInputWrap = symbolInput.closest(".symbol-input-wrap");
   const btnAddWatchlist = document.getElementById("btn-add-watchlist");
   const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
   const btnColorScheme = document.getElementById("btn-color-scheme");
   const btnSync = document.getElementById("btn-sync");
+  const brandVersionEl = document.getElementById("brand-version");
   const chkVpaMarkers = document.getElementById("chk-vpa-markers");
   const chkVap = document.getElementById("chk-vap");
   const selectVapBins = document.getElementById("vap-bins");
@@ -560,6 +562,21 @@
     return resp.json();
   }
 
+  async function loadVersion() {
+    try {
+      const info = await fetchJson("/api/version");
+      const version = (info && info.version ? String(info.version) : "").trim();
+      if (!version) return;
+      const label = `v${version}`;
+      const name = info.name || "VPA-Observer";
+      document.title = `${name} ${label} · 台美股量價看盤`;
+      if (brandVersionEl) {
+        brandVersionEl.textContent = label;
+        brandVersionEl.title = `目前版本 ${version}`;
+      }
+    } catch (_) {}
+  }
+
   function matchesTagFilters(item) {
     if (state.activeTagFilters.size === 0) return true;
     const tags = Array.isArray(item.tags) ? item.tags : [];
@@ -741,15 +758,43 @@
     });
   });
 
+  function dismissSymbolTooltip() {
+    if (symbolInputWrap) {
+      symbolInputWrap.classList.add("tooltip-hidden");
+    }
+    symbolInput.blur();
+  }
+
+  function resetSymbolTooltip() {
+    if (symbolInputWrap) {
+      symbolInputWrap.classList.remove("tooltip-hidden");
+    }
+  }
+
+  if (symbolInputWrap) {
+    symbolInputWrap.addEventListener("mouseenter", resetSymbolTooltip);
+    symbolInputWrap.addEventListener("mouseleave", resetSymbolTooltip);
+  }
+  symbolInput.addEventListener("focus", resetSymbolTooltip);
+  symbolInput.addEventListener("mousedown", resetSymbolTooltip);
+  symbolInput.addEventListener("input", resetSymbolTooltip);
+  symbolInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      dismissSymbolTooltip();
+    }
+  });
+
   symbolForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = symbolInput.value.trim();
+    dismissSymbolTooltip();
     if (!val) return;
     loadChart(val, state.interval);
   });
 
   btnAddWatchlist.addEventListener("click", async () => {
     const val = (symbolInput.value.trim() || state.symbol).trim();
+    dismissSymbolTooltip();
     if (!val) return;
     setLoading(true, `正在加入 ${val} 並同步完整週期資料...`);
     try {
@@ -828,6 +873,7 @@
 
   // Boot
   (async function init() {
+    await loadVersion();
     await loadWatchlist();
     if (state.watchlist.length > 0) {
       state.symbol = state.watchlist[0].symbol;

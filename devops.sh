@@ -8,6 +8,11 @@ PID_FILE="${RUN_DIR}/vpa-observer.pid"
 LOG_FILE="${RUN_DIR}/vpa-observer.log"
 HOST="${VPA_HOST:-127.0.0.1}"
 PORT="${VPA_PORT:-8050}"
+APP_VERSION="0.0.0"
+if [[ -f "${ROOT_DIR}/VERSION" ]]; then
+  APP_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
+  [[ -n "${APP_VERSION}" ]] || APP_VERSION="0.0.0"
+fi
 
 usage() {
   cat <<EOF
@@ -164,7 +169,7 @@ exec "${ROOT_DIR}/devops.sh" redeploy --no-shortcut >> "${RUN_DIR}/vpa-observer.
 EOF
     chmod +x "${macos_dir}/VPA-Observer"
 
-    cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
+    cat > "${app_dir}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -172,13 +177,13 @@ EOF
   <key>CFBundleName</key>
   <string>VPA-Observer</string>
   <key>CFBundleDisplayName</key>
-  <string>VPA-Observer</string>
+  <string>VPA-Observer v${APP_VERSION}</string>
   <key>CFBundleIdentifier</key>
   <string>local.vpa-observer.launcher</string>
   <key>CFBundleVersion</key>
-  <string>1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
@@ -224,12 +229,13 @@ PLIST
     cat > "${desktop_file}" <<EOF
 [Desktop Entry]
 Type=Application
-Name=VPA-Observer
+Name=VPA-Observer v${APP_VERSION}
 Comment=台美股量價看盤
 Exec="${ROOT_DIR}/devops.sh" redeploy --no-shortcut
 Icon=${ROOT_DIR}/frontend/icon.png
 Terminal=false
 Categories=Finance;Utility;
+Version=${APP_VERSION}
 EOF
     chmod +x "${desktop_file}"
     echo "已更新系統應用程式捷徑 -> ${desktop_file}"

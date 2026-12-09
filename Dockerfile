@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application source
 COPY backend ./backend
 COPY frontend ./frontend
+COPY VERSION ./VERSION
 
 # Data directory (mounted as volume at runtime)
 RUN mkdir -p /app/data

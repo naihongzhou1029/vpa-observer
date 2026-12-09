@@ -20,6 +20,20 @@ logging.basicConfig(
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
+APP_TITLE = "VPA-Observer"
+
+
+def read_app_version() -> str:
+    """Return the app version from the repo-root VERSION file."""
+    try:
+        version = VERSION_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "0.0.0"
+    return version or "0.0.0"
+
+
+APP_VERSION = read_app_version()
 
 
 @asynccontextmanager
@@ -33,7 +47,7 @@ async def lifespan(_app: FastAPI):
         scheduler.stop_scheduler()
 
 
-app = FastAPI(title="VPA-Observer", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title=APP_TITLE, version=APP_VERSION, lifespan=lifespan)
 
 
 class WatchlistAddRequest(BaseModel):
@@ -144,6 +158,12 @@ def api_sync(req: SyncRequest) -> dict[str, Any]:
     else:
         results = scheduler.sync_symbols(full=req.full)
     return {"results": results}
+
+
+@app.get("/api/version")
+def api_version() -> dict[str, Any]:
+    """Return the running app version for the browser tab and header brand."""
+    return {"name": APP_TITLE, "version": APP_VERSION}
 
 
 @app.get("/api/status")

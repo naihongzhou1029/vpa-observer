@@ -65,6 +65,21 @@ html, body {
   display: block;
 }
 
+.brand-version {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--text-secondary);
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+.brand-version:empty {
+  display: none;
+}
+
 .symbol-search {
   display: flex;
   align-items: center;
@@ -114,8 +129,8 @@ html, body {
   transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s;
 }
 
-.symbol-input-wrap:hover .symbol-tooltip,
-.symbol-input-wrap:focus-within .symbol-tooltip {
+.symbol-input-wrap:not(.tooltip-hidden):hover .symbol-tooltip,
+.symbol-input-wrap:not(.tooltip-hidden):focus-within .symbol-tooltip {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);
