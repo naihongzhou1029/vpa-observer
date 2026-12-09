@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -20,17 +22,35 @@ logging.basicConfig(
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_TITLE = "VPA-Observer"
 
 
+def _strip_version_prefix(version: str) -> str:
+    """Drop the leading ``v`` from tags like ``v1.0.0`` (frontend re-adds it)."""
+    if version.startswith("v") and version[1:2].isdigit():
+        return version[1:]
+    return version
+
+
 def read_app_version() -> str:
-    """Return the app version from the repo-root VERSION file."""
+    """Return the app version from ``VPA_VERSION`` or the nearest git tag."""
+    env_version = os.environ.get("VPA_VERSION", "").strip()
+    if env_version:
+        return _strip_version_prefix(env_version)
     try:
-        version = VERSION_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
+        describe = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "describe", "--tags", "--always", "--dirty"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
         return "0.0.0"
-    return version or "0.0.0"
+    if not describe:
+        return "0.0.0"
+    return _strip_version_prefix(describe)
 
 
 APP_VERSION = read_app_version()

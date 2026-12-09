@@ -8,11 +8,15 @@ PID_FILE="${RUN_DIR}/vpa-observer.pid"
 LOG_FILE="${RUN_DIR}/vpa-observer.log"
 HOST="${VPA_HOST:-127.0.0.1}"
 PORT="${VPA_PORT:-8050}"
-APP_VERSION="0.0.0"
-if [[ -f "${ROOT_DIR}/VERSION" ]]; then
-  APP_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
-  [[ -n "${APP_VERSION}" ]] || APP_VERSION="0.0.0"
+APP_VERSION="${VPA_VERSION:-}"
+if [[ -z "${APP_VERSION}" ]] && git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  APP_VERSION="$(git -C "${ROOT_DIR}" describe --tags --always --dirty 2>/dev/null || true)"
 fi
+if [[ "${APP_VERSION}" == v[0-9]* ]]; then
+  APP_VERSION="${APP_VERSION#v}"
+fi
+[[ -n "${APP_VERSION}" ]] || APP_VERSION="0.0.0"
+export VPA_VERSION="${APP_VERSION}"
 
 usage() {
   cat <<EOF

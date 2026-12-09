@@ -13,6 +13,13 @@ LOCAL_PORT="${VPA_PORT:-8050}"
 TS_PORT="${TS_PORT:-8051}"
 DO_INIT="false"
 
+# 版本以 Git tag 為準；打包時排除 .git，故先在本機解析，再以遠端 .env 傳給 compose 插值
+APP_VERSION="$(git -C "${ROOT_DIR}" describe --tags --always --dirty 2>/dev/null || true)"
+if [[ "${APP_VERSION}" == v[0-9]* ]]; then
+  APP_VERSION="${APP_VERSION#v}"
+fi
+[[ -n "${APP_VERSION}" ]] || APP_VERSION="0.0.0"
+
 for arg in "$@"; do
   case "$arg" in
     --init) DO_INIT="true" ;;
@@ -27,7 +34,7 @@ for arg in "$@"; do
   esac
 done
 
-echo "==> 目標：${NAS_HOST}:${NAS_DIR} (local ${LOCAL_PORT} -> tailscale https ${TS_PORT})"
+echo "==> 目標：${NAS_HOST}:${NAS_DIR} (version ${APP_VERSION}, local ${LOCAL_PORT} -> tailscale https ${TS_PORT})"
 
 if [[ "${DO_INIT}" == "true" ]]; then
   echo "==> [init] 建立目錄與權限（會提示 sudo 密碼）..."
@@ -46,7 +53,7 @@ tar --exclude='.git' \
     -czf - -C "${ROOT_DIR}" . | ssh "${NAS_HOST}" "cat > '${NAS_DIR}/src.tar.gz'"
 
 echo "==> 遠端解壓、重建並啟動容器..."
-ssh -t "${NAS_HOST}" "cd '${NAS_DIR}' && tar -xzf src.tar.gz && rm -f src.tar.gz && sudo /usr/local/bin/docker compose up -d --build"
+ssh -t "${NAS_HOST}" "cd '${NAS_DIR}' && tar -xzf src.tar.gz && rm -f src.tar.gz && { grep -v '^VPA_VERSION=' .env 2>/dev/null || true; printf 'VPA_VERSION=%s\n' '${APP_VERSION}'; } > .env.tmp && mv .env.tmp .env && sudo /usr/local/bin/docker compose up -d --build"
 
 if [[ "${DO_INIT}" == "true" ]]; then
   echo "==> [init] 設定 Tailscale HTTPS serve (port ${TS_PORT} -> 127.0.0.1:${LOCAL_PORT})..."

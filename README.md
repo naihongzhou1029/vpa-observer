@@ -49,7 +49,7 @@
 
 ### 版本號
 
-版本號維護於專案根目錄的 `VERSION` 檔（例如 `1.0.0`）。後端啟動時讀取並提供 `GET /api/version`，前端據此更新瀏覽器分頁標題與頂端品牌名稱的版本標籤；`./devops.sh redeploy` 也會把版本寫入系統應用程式捷徑（macOS `CFBundleDisplayName` 與 `CFBundleVersion`、Linux `.desktop` 的 `Name` 與 `Version`）。改版只需編輯 `VERSION` 後重新部署。
+版本號以 Git tag 維護（例如 `v1.0.0`），不再使用 `VERSION` 檔。後端啟動時依序從環境變數 `VPA_VERSION`（Docker 建置參數）或 `git describe --tags` 解析版本並提供 `GET /api/version`，前端據此更新瀏覽器分頁標題與頂端品牌名稱的版本標籤；`./devops.sh redeploy` 也會把同一版本寫入系統應用程式捷徑（macOS `CFBundleDisplayName` 與 `CFBundleVersion`、Linux `.desktop` 的 `Name` 與 `Version`）。改版只需在目標 commit 建立新 tag（例如 `git tag -a v1.1.0 -m "v1.1.0"`）後重新部署；NAS 部署由 `./deploy-nas.sh` 解析本機 tag 並以 `VPA_VERSION` 建置參數傳入容器。
 
 ## 代號查詢格式
 

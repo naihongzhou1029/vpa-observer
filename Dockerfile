@@ -13,10 +13,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application source
 COPY backend ./backend
 COPY frontend ./frontend
-COPY VERSION ./VERSION
 
 # Data directory (mounted as volume at runtime)
 RUN mkdir -p /app/data
+
+# App version: supplied at build time from the git tag (see docker-compose.yml)
+ARG VPA_VERSION=0.0.0
+ENV VPA_VERSION=${VPA_VERSION}
 
 EXPOSE 8050
 

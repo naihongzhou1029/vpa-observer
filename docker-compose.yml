@@ -2,7 +2,10 @@ name: vpa-observer
 
 services:
   vpa-observer:
-    build: .
+    build:
+      context: .
+      args:
+        VPA_VERSION: ${VPA_VERSION:-0.0.0}
     image: vpa-observer:latest
     container_name: vpa-observer
     restart: unless-stopped
