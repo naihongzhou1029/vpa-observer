@@ -22,21 +22,41 @@
 
 html, body {
   height: 100%;
+  height: 100dvh;
   background: var(--bg-main);
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", sans-serif;
   font-size: 18px;
   overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+}
+
+button, input, select {
+  touch-action: manipulation;
+  font-family: inherit;
 }
 
 .topbar {
-  height: 60px;
+  min-height: 60px;
+  flex-shrink: 0;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 6px 12px;
+  padding-left: calc(12px + env(safe-area-inset-left));
+  padding-right: calc(12px + env(safe-area-inset-right));
   gap: 10px;
 }
 
@@ -250,8 +270,11 @@ html, body {
 
 .workspace {
   display: flex;
-  height: calc(100vh - 60px);
-  width: 100vw;
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+  position: relative;
 }
 
 .sidebar {
@@ -519,13 +542,18 @@ html, body {
   flex: 1;
   position: relative;
   min-width: 0;
+  min-height: 0;
   background: var(--bg-main);
+  touch-action: none;
+  overscroll-behavior: contain;
 }
 
 .chart-container {
   position: relative;
   width: 100%;
   height: 100%;
+  min-height: 0;
+  touch-action: none;
 }
 
 .vap-canvas {
@@ -717,3 +745,389 @@ html, body {
 .down-tw { color: #22c55e; }
 .up-us { color: #22c55e; }
 .down-us { color: #ef4444; }
+
+/* ============ Sidebar drawer backdrop (mobile) ============ */
+.sidebar-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.sidebar-backdrop.hidden {
+  display: none;
+}
+
+/* ============ iOS / responsive overhaul ============ */
+
+/* Touch devices: delete button always visible, larger tag targets */
+@media (hover: none) {
+  .wl-del {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn, .icon-btn, .select-compact {
+    min-height: 44px;
+  }
+  .tf-btn {
+    min-height: 40px;
+    padding: 0 14px;
+  }
+  .wl-tag-btn {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 15px;
+  }
+  .tag-pill {
+    min-height: 32px;
+  }
+}
+
+/* Watchlist smooth scrolling on iOS */
+.watchlist-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+}
+
+/* Topbar scroll rows on narrow screens */
+.topbar-center, .topbar-right {
+  min-width: 0;
+}
+
+/* ---- ≤1100px: topbar wraps into two rows ---- */
+@media (max-width: 1100px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .topbar-left {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .topbar-center {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .topbar-center::-webkit-scrollbar {
+    display: none;
+  }
+  .topbar-right {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .topbar-right::-webkit-scrollbar {
+    display: none;
+  }
+  .tf-group {
+    flex-shrink: 0;
+  }
+  .symbol-search {
+    flex: 1;
+    min-width: 0;
+  }
+  .symbol-input-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .symbol-search input {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+/* ---- ≤768px: phone portrait / small landscape ---- */
+@media (max-width: 768px) {
+  html, body {
+    font-size: 16px;
+  }
+  .topbar {
+    gap: 6px;
+    padding: 6px 8px;
+    padding-left: calc(8px + env(safe-area-inset-left));
+    padding-right: calc(8px + env(safe-area-inset-right));
+  }
+  .brand-title {
+    display: none;
+  }
+  .brand {
+    margin-right: 0;
+  }
+  .symbol-search input {
+    font-size: 16px;
+    height: 42px;
+  }
+  .btn, .icon-btn, .select-compact {
+    font-size: 15px;
+    padding: 0 9px;
+  }
+  .toggle-chip {
+    font-size: 15px;
+    height: 42px;
+    padding: 0 8px;
+  }
+  .symbol-tooltip {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    width: auto;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+
+  .floating-legend {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+    padding: 8px 10px;
+  }
+  .lg-symbol {
+    font-size: 18px;
+  }
+  .lg-name {
+    font-size: 13px;
+    flex: 1 1 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .lg-tf {
+    font-size: 13px;
+  }
+  .lg-time {
+    font-size: 13px;
+  }
+  .legend-ohlc {
+    flex-wrap: wrap;
+    white-space: normal;
+    gap: 4px 10px;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .legend-vpa {
+    font-size: 14px;
+    gap: 6px;
+  }
+  .vpa-badge, .vpa-signal-pill {
+    font-size: 13px;
+  }
+  .vpa-desc {
+    font-size: 13px;
+    flex-basis: 100%;
+  }
+
+  .vap-readout {
+    top: auto;
+    bottom: 8px;
+    right: calc(8px + env(safe-area-inset-right));
+    font-size: 13px;
+    padding: 5px 9px;
+    max-width: calc(100% - 16px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .toast {
+    left: 12px;
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    text-align: center;
+  }
+}
+
+/* ---- ≤900px: sidebar becomes overlay drawer ---- */
+@media (max-width: 900px) {
+  .sidebar {
+    position: fixed;
+    z-index: 20;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(86vw, 340px);
+    min-width: 0;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.5);
+    transform: translateX(-106%);
+    transition: transform 0.25s ease;
+    margin-left: 0 !important;
+  }
+  .sidebar.open {
+    transform: none;
+  }
+  .sidebar.collapsed {
+    margin-left: 0;
+    transform: translateX(-106%);
+  }
+  .sidebar.open.collapsed {
+    transform: none;
+  }
+}
+
+/* ---- Short landscape (iPhone horizontal, height ≤500px) ---- */
+@media (max-height: 500px) {
+  .topbar {
+    min-height: 48px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    gap: 6px;
+  }
+  .symbol-search input, .btn, .icon-btn, .select-compact, .toggle-chip {
+    height: 36px;
+    min-height: 36px;
+    font-size: 14px;
+  }
+  .tf-btn {
+    height: 32px;
+    min-height: 32px;
+    font-size: 14px;
+  }
+  .brand-icon {
+    width: 24px;
+    height: 24px;
+  }
+  .brand-title {
+    display: none;
+  }
+  .floating-legend {
+    padding: 6px 10px;
+  }
+  .lg-symbol {
+    font-size: 16px;
+  }
+  .legend-ohlc {
+    font-size: 13px;
+    gap: 2px 8px;
+  }
+  .legend-vpa {
+    margin-top: 3px;
+    font-size: 13px;
+  }
+  .sidebar-footer {
+    display: none;
+  }
+}
+
+/* Reduce motion for users who prefer it */
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
+}
+
+/* ============ Collapsible toolbar (free chart space) ============ */
+.toolbar-toggle {
+  flex-shrink: 0;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 9px;
+}
+
+.topbar.toolbar-collapsed .topbar-center,
+.topbar.toolbar-collapsed .topbar-right {
+  display: none;
+}
+
+.topbar.toolbar-collapsed {
+  flex-wrap: nowrap;
+}
+
+.topbar.toolbar-collapsed .topbar-left {
+  flex: 1 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.topbar.toolbar-collapsed .topbar-left::-webkit-scrollbar {
+  display: none;
+}
+
+.topbar.toolbar-collapsed .symbol-search {
+  flex: 1 1 auto;
+}
+
+/* Small toolbar text: keep search row readable, shrink tool rows */
+@media (max-width: 1100px) {
+  .topbar-center .tf-btn {
+    font-size: 13px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+  }
+  .topbar-right .btn,
+  .topbar-right .select-compact {
+    font-size: 13px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 8px;
+  }
+  .topbar-right .toggle-chip {
+    font-size: 13px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 8px;
+  }
+  .topbar-right .toggle-chip input {
+    width: 13px;
+    height: 13px;
+  }
+}
+
+/* Short landscape: readout goes to bottom so it never covers the legend */
+@media (max-height: 500px) {
+  .vap-readout {
+    top: auto;
+    bottom: 8px;
+    right: calc(8px + env(safe-area-inset-right));
+    font-size: 12px;
+    padding: 4px 8px;
+    max-width: calc(100% - 16px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* ============ Legend focus: 查價模式 100%，瀏覽模式 65% 單列 ============ */
+#floating-legend {
+  transform-origin: top left;
+}
+
+#floating-legend.legend-dim {
+  zoom: 0.65;
+  opacity: 0.92;
+}
+
+/* 瀏覽模式只留代號、公司名、時間單位、日期，隱藏開高低收與量能列 */
+#floating-legend.legend-dim .legend-head {
+  flex-wrap: nowrap;
+  margin-bottom: 0;
+  overflow: hidden;
+}
+
+#floating-legend.legend-dim .lg-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#floating-legend.legend-dim .legend-ohlc,
+#floating-legend.legend-dim .legend-vpa {
+  display: none;
+}

@@ -36,6 +36,7 @@
   const vapCanvas = document.getElementById("vap-canvas");
   const vapCtx = vapCanvas.getContext("2d");
   const sidebar = document.getElementById("sidebar");
+  const sidebarBackdrop = document.getElementById("sidebar-backdrop");
   const watchlistEl = document.getElementById("watchlist-container");
   const tagFilterBar = document.getElementById("tag-filter-bar");
   const symbolForm = document.getElementById("symbol-form");
@@ -43,6 +44,8 @@
   const symbolInputWrap = symbolInput.closest(".symbol-input-wrap");
   const btnAddWatchlist = document.getElementById("btn-add-watchlist");
   const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
+  const btnToggleToolbar = document.getElementById("btn-toggle-toolbar");
+  const topbar = document.getElementById("topbar");
   const btnColorScheme = document.getElementById("btn-color-scheme");
   const btnSync = document.getElementById("btn-sync");
   const brandVersionEl = document.getElementById("brand-version");
@@ -62,6 +65,14 @@
   const lgOhlc = document.getElementById("lg-ohlc");
   const lgVpa = document.getElementById("lg-vpa");
   const vpaBaseVolEl = document.getElementById("vpa-base-vol");
+  const floatingLegend = document.getElementById("floating-legend");
+
+  // 查價模式（十字線按住中）：訊息框 100%；瀏覽模式：訊息框縮小單列
+  function setLegendInspecting(inspecting) {
+    if (floatingLegend) {
+      floatingLegend.classList.toggle("legend-dim", !inspecting);
+    }
+  }
 
   let toastTimer = null;
   function showToast(msg) {
@@ -117,12 +128,81 @@
     return "#5c6b7f";
   }
 
+  // Responsive helpers (iOS / mobile drawer)
+  const mqMobile = window.matchMedia("(max-width: 900px)");
+  const isMobileLayout = () => mqMobile.matches;
+  const isCoarsePointer = () =>
+    window.matchMedia("(pointer: coarse)").matches;
+  const isShortLandscape = () => window.innerHeight <= 500;
+
+  function chartFontSize() {
+    if (window.innerWidth <= 768 || isCoarsePointer()) return 12;
+    return 17;
+  }
+
+  function chartRightOffset() {
+    return isMobileLayout() ? 4 : 10;
+  }
+
+  function setSidebarOpen(open) {
+    sidebar.classList.toggle("open", open);
+    if (sidebarBackdrop) {
+      sidebarBackdrop.classList.toggle("hidden", !open);
+    }
+  }
+
+  function isSidebarOpen() {
+    return sidebar.classList.contains("open");
+  }
+
+  function syncSidebarForViewport() {
+    if (isMobileLayout()) {
+      // Drawer mode: collapsed margin trick disabled via CSS, control with .open
+      if (sidebarBackdrop && !isSidebarOpen()) {
+        sidebarBackdrop.classList.add("hidden");
+      }
+    } else {
+      // Desktop dock mode: clear drawer state
+      sidebar.classList.remove("open");
+      if (sidebarBackdrop) sidebarBackdrop.classList.add("hidden");
+    }
+  }
+
+  // Collapsible toolbar: default hidden on narrow / short screens to free chart space
+  const TOOLBAR_KEY = "vpa-toolbar-collapsed";
+  function defaultToolbarCollapsed() {
+    return window.innerWidth <= 1100 || window.innerHeight <= 500;
+  }
+  function setToolbarCollapsed(collapsed, save = true) {
+    if (!topbar) return;
+    topbar.classList.toggle("toolbar-collapsed", collapsed);
+    if (btnToggleToolbar) {
+      btnToggleToolbar.textContent = collapsed ? "▾" : "▴";
+      btnToggleToolbar.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      btnToggleToolbar.title = collapsed ? "展開工具列" : "收合工具列";
+    }
+    if (save) {
+      try {
+        localStorage.setItem(TOOLBAR_KEY, collapsed ? "1" : "0");
+      } catch (_) {}
+    }
+  }
+  function initToolbarCollapsed() {
+    let stored = null;
+    try {
+      stored = localStorage.getItem(TOOLBAR_KEY);
+    } catch (_) {}
+    if (stored === "1") return true;
+    if (stored === "0") return false;
+    return defaultToolbarCollapsed();
+  }
+
   // Initialize Lightweight Charts
   const chart = LightweightCharts.createChart(chartContainer, {
     layout: {
       background: { type: "solid", color: "#0b0f17" },
       textColor: "#9ca3af",
-      fontSize: 17,
+      fontSize: chartFontSize(),
     },
     grid: {
       vertLines: { color: "rgba(36, 48, 71, 0.45)" },
@@ -141,7 +221,7 @@
       borderColor: "#243047",
       timeVisible: true,
       secondsVisible: false,
-      rightOffset: 10,
+      rightOffset: chartRightOffset(),
     },
     localization: {
       timeFormatter: (ts) => formatTimestamp(ts, state.interval, state.market),
@@ -463,7 +543,8 @@
 
     const priceScaleWidth = chart.priceScale("right").width() || 80;
     const plotRight = Math.max(140, width - priceScaleWidth);
-    const maxBarWidth = Math.min(220, plotRight * 0.22);
+    const compactVap = width <= 768 || isShortLandscape();
+    const maxBarWidth = Math.min(compactVap ? 140 : 220, plotRight * (compactVap ? 0.3 : 0.22));
     const palette = getPalette();
 
     // Draw horizontal price profile bars anchored to the right side of plot area
@@ -515,14 +596,14 @@
       vapCtx.stroke();
 
       vapCtx.fillStyle = "#f59e0b";
-      vapCtx.font = "600 16px -apple-system, sans-serif";
+      vapCtx.font = `${compactVap ? "600 12px" : "600 16px"} -apple-system, sans-serif`;
       vapCtx.textAlign = "right";
       vapCtx.fillText(`POC ${formatPrice(vap.pocPrice)}`, plotRight - 10, yPoc - 6);
     }
     vapCtx.restore();
 
     vapReadout.classList.remove("hidden");
-    vapReadout.style.right = `${priceScaleWidth + 12}px`;
+    vapReadout.style.right = `${priceScaleWidth + (compactVap ? 8 : 12)}px`;
     vapReadout.innerHTML = `
       <span style="color:#f59e0b;font-weight:600">POC ${formatPrice(vap.pocPrice)}</span>
       · VA70% [${formatPrice(vap.valPrice)} - ${formatPrice(vap.vahPrice)}]
@@ -532,11 +613,15 @@
   chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleVapRedraw);
   chart.subscribeCrosshairMove((param) => {
     if (!param || !param.time) {
+      setLegendInspecting(false);
       if (state.bars.length) updateLegend(state.bars[state.bars.length - 1]);
       return;
     }
     const bar = state.barMap.get(param.time);
-    if (bar) updateLegend(bar);
+    if (bar) {
+      setLegendInspecting(true);
+      updateLegend(bar);
+    }
   });
 
   const resizeObserver = new ResizeObserver(() => {
@@ -547,6 +632,36 @@
     scheduleVapRedraw();
   });
   resizeObserver.observe(chartContainer);
+
+  function refreshChartForViewport() {
+    chart.applyOptions({
+      width: chartContainer.clientWidth,
+      height: chartContainer.clientHeight,
+      layout: { fontSize: chartFontSize() },
+      timeScale: { rightOffset: chartRightOffset() },
+    });
+    scheduleVapRedraw();
+  }
+
+  let viewportTimer = null;
+  function handleViewportChange() {
+    clearTimeout(viewportTimer);
+    viewportTimer = setTimeout(() => {
+      syncSidebarForViewport();
+      refreshChartForViewport();
+    }, 120);
+  }
+
+  if (typeof mqMobile.addEventListener === "function") {
+    mqMobile.addEventListener("change", handleViewportChange);
+  } else if (typeof mqMobile.addListener === "function") {
+    mqMobile.addListener(handleViewportChange);
+  }
+  window.addEventListener("orientationchange", handleViewportChange);
+  window.addEventListener("resize", handleViewportChange);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", handleViewportChange);
+  }
 
   // ---------------- Data Loading & Watchlist ----------------
   async function fetchJson(url, options) {
@@ -649,6 +764,9 @@
       el.addEventListener("click", (e) => {
         if (e.target.dataset.del || e.target.dataset.tagVal) return;
         loadChart(el.dataset.symbol, state.interval);
+        if (isMobileLayout()) {
+          setSidebarOpen(false);
+        }
       });
     });
 
@@ -736,6 +854,7 @@
       }
       scheduleVapRedraw();
       renderWatchlist();
+      setLegendInspecting(false);
     } catch (err) {
       showToast(`載入失敗: ${err.message}`);
     } finally {
@@ -844,6 +963,11 @@
   });
 
   btnToggleSidebar.addEventListener("click", () => {
+    if (isMobileLayout()) {
+      setSidebarOpen(!isSidebarOpen());
+      setTimeout(refreshChartForViewport, 260);
+      return;
+    }
     sidebar.classList.toggle("collapsed");
     setTimeout(() => {
       chart.applyOptions({
@@ -853,6 +977,20 @@
       scheduleVapRedraw();
     }, 220);
   });
+
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener("click", () => setSidebarOpen(false));
+  }
+
+  if (btnToggleToolbar) {
+    btnToggleToolbar.addEventListener("click", () => {
+      const willCollapse = topbar
+        ? !topbar.classList.contains("toolbar-collapsed")
+        : false;
+      setToolbarCollapsed(willCollapse);
+      setTimeout(refreshChartForViewport, 60);
+    });
+  }
 
   btnSync.addEventListener("click", async () => {
     setLoading(true, `同步 ${state.symbol} 最新資料...`);
@@ -873,11 +1011,19 @@
 
   // Boot
   (async function init() {
+    setToolbarCollapsed(initToolbarCollapsed(), false);
+    syncSidebarForViewport();
+    // Mobile default: keep watchlist drawer closed so chart is usable immediately
+    if (isMobileLayout()) {
+      setSidebarOpen(false);
+    }
     await loadVersion();
     await loadWatchlist();
     if (state.watchlist.length > 0) {
       state.symbol = state.watchlist[0].symbol;
     }
     await loadChart(state.symbol, state.interval);
+    syncSidebarForViewport();
+    refreshChartForViewport();
   })();
 })();
