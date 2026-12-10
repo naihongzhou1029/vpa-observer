@@ -122,6 +122,15 @@ def api_update_watchlist_tags(symbol: str, req: WatchlistTagsRequest) -> dict[st
     return {"item": updated}
 
 
+@app.get("/api/search")
+def api_search(
+    q: str = Query(..., min_length=1, description="Ticker code or company name fragment"),
+    limit: int = Query(12, ge=1, le=30),
+) -> dict[str, Any]:
+    """Return quick-pick symbol suggestions matched by code or company name."""
+    return {"query": q, "results": fetcher.search_symbols(q, limit=limit)}
+
+
 @app.get("/api/bars")
 def api_get_bars(
     symbol: str = Query(..., description="Ticker symbol, e.g. 2330, 2330.TW, NVDA"),

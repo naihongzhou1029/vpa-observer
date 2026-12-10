@@ -29,6 +29,9 @@
     markers: [],
     watchlist: [],
     activeTagFilters: new Set(),
+    suggestions: [],
+    suggestIndex: -1,
+    suggestQuery: "",
   };
 
   // DOM references
@@ -42,6 +45,7 @@
   const symbolForm = document.getElementById("symbol-form");
   const symbolInput = document.getElementById("symbol-input");
   const symbolInputWrap = symbolInput.closest(".symbol-input-wrap");
+  const symbolSuggest = document.getElementById("symbol-suggest");
   const btnAddWatchlist = document.getElementById("btn-add-watchlist");
   const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
   const btnToggleToolbar = document.getElementById("btn-toggle-toolbar");
@@ -649,6 +653,7 @@
   function handleViewportChange() {
     clearTimeout(viewportTimer);
     viewportTimer = setTimeout(() => {
+      closeSuggestions();
       syncSidebarForViewport();
       refreshChartForViewport();
     }, 120);
@@ -892,13 +897,204 @@
     }
   }
 
+  // ---------------- Symbol Search Suggestions ----------------
+  let suggestTimer = null;
+  let suggestSeq = 0;
+
+  function closeSuggestions() {
+    state.suggestions = [];
+    state.suggestIndex = -1;
+    state.suggestQuery = "";
+    if (symbolSuggest) {
+      symbolSuggest.innerHTML = "";
+      symbolSuggest.classList.add("hidden");
+      symbolSuggest.style.top = "";
+    }
+    if (symbolInputWrap) {
+      symbolInputWrap.classList.remove("suggest-open");
+    }
+  }
+
+  function appendHighlighted(el, text, query) {
+    const q = (query || "").trim();
+    const idx = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+    if (idx < 0) {
+      el.textContent = text;
+      return;
+    }
+    el.append(document.createTextNode(text.slice(0, idx)));
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(idx, idx + q.length);
+    el.append(mark, document.createTextNode(text.slice(idx + q.length)));
+  }
+
+  function setSuggestIndex(idx) {
+    if (!state.suggestions.length) return;
+    const count = state.suggestions.length;
+    state.suggestIndex = ((idx % count) + count) % count;
+    symbolSuggest.querySelectorAll(".suggest-item").forEach((el, i) => {
+      el.classList.toggle("active", i === state.suggestIndex);
+    });
+  }
+
+  function renderSuggestions(results, query) {
+    state.suggestions = Array.isArray(results) ? results : [];
+    state.suggestIndex = state.suggestions.length ? 0 : -1;
+    state.suggestQuery = query;
+    symbolSuggest.innerHTML = "";
+    if (!state.suggestions.length) {
+      closeSuggestions();
+      return;
+    }
+    state.suggestions.forEach((item, idx) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `suggest-item${idx === state.suggestIndex ? " active" : ""}`;
+      row.setAttribute("role", "option");
+      row.dataset.idx = String(idx);
+
+      const main = document.createElement("span");
+      main.className = "sg-main";
+      const symbolEl = document.createElement("span");
+      symbolEl.className = "sg-symbol";
+      symbolEl.textContent = item.symbol;
+      const nameEl = document.createElement("span");
+      nameEl.className = "sg-name";
+      appendHighlighted(nameEl, item.name || item.symbol, query);
+      main.append(symbolEl, nameEl);
+
+      const badge = document.createElement("span");
+      badge.className = "sg-market";
+      badge.textContent = item.market === "TW" ? "台股" : "美股";
+
+      row.append(main, badge);
+      row.addEventListener("mousedown", (e) => e.preventDefault());
+      row.addEventListener("click", () => applySuggestion(idx));
+      symbolSuggest.append(row);
+    });
+    symbolSuggest.classList.remove("hidden");
+    if (isMobileLayout()) {
+      const rect = symbolInput.getBoundingClientRect();
+      symbolSuggest.style.top = `${Math.max(8, Math.round(rect.bottom + 8))}px`;
+    } else {
+      symbolSuggest.style.top = "";
+    }
+    symbolInputWrap.classList.add("suggest-open");
+  }
+
+  function applySuggestion(idx) {
+    const item = state.suggestions[idx];
+    if (!item) return;
+    symbolInput.value = item.symbol;
+    closeSuggestions();
+    dismissSymbolTooltip();
+    loadChart(item.symbol, state.interval);
+  }
+
+  async function fetchSuggestions(query) {
+    const seq = ++suggestSeq;
+    try {
+      const data = await fetchJson(
+        `/api/search?q=${encodeURIComponent(query)}&limit=8`
+      );
+      if (seq !== suggestSeq || symbolInput.value.trim() !== query) return;
+      renderSuggestions(data.results || [], query);
+    } catch (_) {
+      if (seq === suggestSeq) closeSuggestions();
+    }
+  }
+
+  function handleSymbolInput() {
+    resetSymbolTooltip();
+    const query = symbolInput.value.trim();
+    clearTimeout(suggestTimer);
+    if (!query) {
+      closeSuggestions();
+      return;
+    }
+    suggestTimer = setTimeout(() => fetchSuggestions(query), 220);
+  }
+
+  function looksLikeSymbolQuery(val) {
+    if (/[\u4e00-\u9fff]/.test(val)) return false;
+    return /^[\^A-Z0-9._=-]{1,14}$/.test(val);
+  }
+
+  async function searchByQuery(val) {
+    const data = await fetchJson(
+      `/api/search?q=${encodeURIComponent(val)}&limit=8`
+    );
+    return data.results || [];
+  }
+
+  function pickExactMatch(results, val) {
+    const lower = val.toLowerCase();
+    return results.find(
+      (r) =>
+        r.symbol.toLowerCase() === lower ||
+        (r.name || "").trim().toLowerCase() === lower
+    );
+  }
+
+  async function submitQuery(val) {
+    dismissSymbolTooltip();
+    if (looksLikeSymbolQuery(val)) {
+      closeSuggestions();
+      loadChart(val, state.interval);
+      return;
+    }
+    try {
+      const results = await searchByQuery(val);
+      if (!results.length) {
+        closeSuggestions();
+        loadChart(val, state.interval);
+        return;
+      }
+      const exact = pickExactMatch(results, val) ||
+        (results.length === 1 ? results[0] : null);
+      if (exact) {
+        symbolInput.value = exact.symbol;
+        closeSuggestions();
+        loadChart(exact.symbol, state.interval);
+        return;
+      }
+      renderSuggestions(results, val);
+      symbolInput.focus();
+    } catch (err) {
+      showToast(`搜尋失敗: ${err.message}`);
+    }
+  }
+
+  async function resolveSymbolForAdd(val) {
+    if (looksLikeSymbolQuery(val)) return val;
+    const results = await searchByQuery(val);
+    const exact = pickExactMatch(results, val);
+    if (exact) return exact.symbol;
+    if (results.length === 1) return results[0].symbol;
+    if (results.length > 1) {
+      renderSuggestions(results, val);
+      symbolInput.focus();
+      throw new Error("請先從搜尋建議選擇標的");
+    }
+    return val;
+  }
+
   if (symbolInputWrap) {
     symbolInputWrap.addEventListener("mouseenter", resetSymbolTooltip);
     symbolInputWrap.addEventListener("mouseleave", resetSymbolTooltip);
   }
   symbolInput.addEventListener("focus", resetSymbolTooltip);
   symbolInput.addEventListener("mousedown", resetSymbolTooltip);
-  symbolInput.addEventListener("input", resetSymbolTooltip);
+  symbolInput.addEventListener("input", (e) => {
+    if (e.isComposing) return;
+    handleSymbolInput();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (symbolInputWrap && !symbolInputWrap.contains(e.target)) {
+      closeSuggestions();
+    }
+  });
   function isTextEditable(el) {
     if (!el) return false;
     if (el.isContentEditable) return true;
@@ -921,8 +1117,34 @@
   }
 
   symbolInput.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
     if (e.key === "Escape") {
+      if (state.suggestions.length) {
+        closeSuggestions();
+        return;
+      }
       dismissSymbolTooltip();
+      return;
+    }
+    if (e.key === "ArrowDown" && state.suggestions.length) {
+      e.preventDefault();
+      setSuggestIndex(state.suggestIndex + 1);
+      return;
+    }
+    if (e.key === "ArrowUp" && state.suggestions.length) {
+      e.preventDefault();
+      setSuggestIndex(state.suggestIndex - 1);
+      return;
+    }
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      state.suggestions.length &&
+      state.suggestIndex >= 0 &&
+      symbolInput.value.trim() === state.suggestQuery
+    ) {
+      e.preventDefault();
+      applySuggestion(state.suggestIndex);
       return;
     }
     if (e.key === "Enter" && e.shiftKey) {
@@ -965,15 +1187,21 @@
   symbolForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = symbolInput.value.trim();
-    dismissSymbolTooltip();
     if (!val) return;
-    loadChart(val, state.interval);
+    submitQuery(val);
   });
 
   btnAddWatchlist.addEventListener("click", async () => {
-    const val = (symbolInput.value.trim() || state.symbol).trim();
+    const rawVal = (symbolInput.value.trim() || state.symbol).trim();
     dismissSymbolTooltip();
-    if (!val) return;
+    if (!rawVal) return;
+    let val;
+    try {
+      val = await resolveSymbolForAdd(rawVal);
+    } catch (err) {
+      showToast(err.message);
+      return;
+    }
     setLoading(true, `正在加入 ${val} 並同步完整週期資料...`);
     try {
       const res = await fetchJson("/api/watchlist", {

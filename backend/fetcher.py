@@ -37,9 +37,12 @@ TWII_INTRADAY_PROXY = "0050.TW"
 TWII_INTRADAY_INTERVALS = ("60m", "15m", "5m")
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 
-_TW_NAME_CACHE: dict[str, str] = {}
-_TW_NAME_CACHE_TS: float = 0.0
-_TW_NAME_CACHE_TTL = 12 * 3600
+_TW_UNIVERSE_CACHE: list[dict[str, str]] = []
+_TW_UNIVERSE_CACHE_TS: float = 0.0
+_TW_UNIVERSE_CACHE_TTL = 12 * 3600
+
+_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_SEARCH_CACHE_TTL = 300.0
 
 _TWSE_COUNT_CACHE: dict[str, float] = {}
 _TWSE_COUNT_CACHE_TS: float = 0.0
@@ -476,19 +479,34 @@ def _patch_index_proxy_volume(
     return bars
 
 
-def _load_tw_official_names() -> dict[str, str]:
-    """Fetch and cache official Taiwan stock/ETF Chinese names from TWSE and TPEx OpenAPI."""
-    global _TW_NAME_CACHE, _TW_NAME_CACHE_TS
+def _load_tw_universe() -> list[dict[str, str]]:
+    """Fetch and cache all TWSE/TPEx listed symbols with official Chinese names."""
+    global _TW_UNIVERSE_CACHE, _TW_UNIVERSE_CACHE_TS
     now = time.time()
-    if _TW_NAME_CACHE and (now - _TW_NAME_CACHE_TS) < _TW_NAME_CACHE_TTL:
-        return _TW_NAME_CACHE
+    if (
+        _TW_UNIVERSE_CACHE
+        and (now - _TW_UNIVERSE_CACHE_TS) < _TW_UNIVERSE_CACHE_TTL
+    ):
+        return _TW_UNIVERSE_CACHE
 
-    mapping: dict[str, str] = {"^TWII": "加權指數"}
+    entries: list[dict[str, str]] = [
+        {"code": "^TWII", "symbol": "^TWII", "name": "加權指數", "market": "TW"}
+    ]
     sources = (
-        ("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", "Code", "Name"),
-        ("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes", "SecuritiesCompanyCode", "CompanyName"),
+        (
+            "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
+            "Code",
+            "Name",
+            ".TW",
+        ),
+        (
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
+            "SecuritiesCompanyCode",
+            "CompanyName",
+            ".TWO",
+        ),
     )
-    for url, code_key, name_key in sources:
+    for url, code_key, name_key, suffix in sources:
         try:
             resp = httpx.get(url, timeout=10.0)
             resp.raise_for_status()
@@ -496,18 +514,34 @@ def _load_tw_official_names() -> dict[str, str]:
             if isinstance(rows, list):
                 for row in rows:
                     code = str(row.get(code_key, "")).strip().upper()
-                    zh = str(row.get(name_key, "")).strip()
+                    zh = " ".join(str(row.get(name_key, "")).split())
                     if code and zh:
-                        mapping[code] = zh
+                        entries.append(
+                            {
+                                "code": code,
+                                "symbol": f"{code}{suffix}",
+                                "name": zh,
+                                "market": "TW",
+                            }
+                        )
         except Exception as exc:
-            logger.warning("Failed to fetch TW official names from %s: %s", url, exc)
+            logger.warning("Failed to fetch TW universe from %s: %s", url, exc)
 
-    if len(mapping) > 1:
-        _TW_NAME_CACHE = mapping
-        _TW_NAME_CACHE_TS = now
-    elif not _TW_NAME_CACHE:
-        _TW_NAME_CACHE = mapping
-    return _TW_NAME_CACHE
+    if len(entries) > 1:
+        _TW_UNIVERSE_CACHE = entries
+        _TW_UNIVERSE_CACHE_TS = now
+    elif not _TW_UNIVERSE_CACHE:
+        _TW_UNIVERSE_CACHE = entries
+    return _TW_UNIVERSE_CACHE
+
+
+def _load_tw_official_names() -> dict[str, str]:
+    """Return {code or symbol: official Chinese name} for TWSE and TPEx."""
+    mapping: dict[str, str] = {}
+    for entry in _load_tw_universe():
+        mapping[entry["code"]] = entry["name"]
+        mapping[entry["symbol"]] = entry["name"]
+    return mapping
 
 
 def _get_tw_official_zh_name(symbol: str) -> str:
@@ -543,6 +577,205 @@ def resolve_display_name(symbol: str, ticker: yf.Ticker | None = None) -> str:
             return zh_name[:80]
 
     return (en_name or symbol)[:80]
+
+
+_SEARCH_QUOTE_TYPES = {"EQUITY", "ETF", "INDEX", "MUTUALFUND"}
+_US_SEARCH_EXCHANGES = {
+    "NMS",
+    "NGM",
+    "NCM",
+    "NYQ",
+    "NYE",
+    "NAS",
+    "NYS",
+    "PCX",
+    "ASE",
+    "BTS",
+    "PNK",
+    "OQX",
+    "OQB",
+    "OQM",
+    "OTC",
+    "BATS",
+    "TAI",
+}
+_YAHOO_SEARCH_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "Accept": "application/json,text/plain,*/*",
+}
+_YAHOO_SEARCH_BLOCKED_UNTIL = 0.0
+
+
+def _match_rank(query: str, code: str, name: str) -> int | None:
+    """Rank how well a query matches a code/name pair; None means no match."""
+    q = query.strip().lower()
+    if not q:
+        return None
+    code_l = (code or "").lower()
+    name_l = (name or "").lower()
+    symbol_base = code_l.split(".")[0]
+    if q == code_l or q == symbol_base or q == name_l:
+        return 0
+    if code_l.startswith(q) or symbol_base.startswith(q):
+        return 1
+    if name_l.startswith(q):
+        return 2
+    if q in name_l:
+        return 3
+    if q in code_l:
+        return 4
+    return None
+
+
+def _is_searchable_symbol(symbol: str, exchange: str) -> bool:
+    """Keep US-listed and TW-listed quotes, dropping foreign cross-listings and derivatives."""
+    if symbol.endswith(".TW") or symbol.endswith(".TWO"):
+        return True
+    if exchange:
+        return exchange.upper() in _US_SEARCH_EXCHANGES
+    return "." not in symbol
+
+
+def _yahoo_symbol_search(query: str, limit: int) -> list[dict[str, Any]]:
+    """Query Yahoo Finance's symbol search endpoint for US tickers and company names."""
+    global _YAHOO_SEARCH_BLOCKED_UNTIL
+    if time.time() < _YAHOO_SEARCH_BLOCKED_UNTIL:
+        return []
+
+    quotes: list[Any] = []
+    for host in ("query1", "query2"):
+        try:
+            resp = httpx.get(
+                f"https://{host}.finance.yahoo.com/v1/finance/search",
+                params={
+                    "q": query,
+                    "quotesCount": max(limit, 8),
+                    "newsCount": 0,
+                    "listsCount": 0,
+                },
+                headers=_YAHOO_SEARCH_HEADERS,
+                timeout=8.0,
+            )
+            resp.raise_for_status()
+            quotes = resp.json().get("quotes") or []
+            break
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                _YAHOO_SEARCH_BLOCKED_UNTIL = time.time() + 120.0
+                logger.warning("Yahoo symbol search rate limited; cooling down 120s")
+                break
+            logger.warning("Yahoo symbol search failed on %s: %s", host, exc)
+        except Exception as exc:
+            logger.warning("Yahoo symbol search failed on %s: %s", host, exc)
+
+    results: list[dict[str, Any]] = []
+    for quote in quotes:
+        symbol = str(quote.get("symbol") or "").strip().upper()
+        if not symbol:
+            continue
+        quote_type = str(quote.get("quoteType") or "").upper()
+        if quote_type and quote_type not in _SEARCH_QUOTE_TYPES:
+            continue
+        exchange = str(quote.get("exchange") or "")
+        if not _is_searchable_symbol(symbol, exchange):
+            continue
+        name = " ".join(
+            str(quote.get("shortname") or quote.get("longname") or "").split()
+        )
+        results.append(
+            {
+                "symbol": symbol,
+                "code": symbol,
+                "name": name or symbol,
+                "market": infer_market(symbol),
+                "type": quote_type or "EQUITY",
+            }
+        )
+    return results
+
+
+def search_symbols(query: str, limit: int = 12) -> list[dict[str, Any]]:
+    """Search TW official names/codes and US tickers/company names for quick picks."""
+    cleaned = " ".join((query or "").split())
+    if not cleaned:
+        return []
+
+    cache_key = f"{cleaned.lower()}|{limit}"
+    now = time.time()
+    cached = _SEARCH_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _SEARCH_CACHE_TTL:
+        return [dict(item) for item in cached[1]]
+
+    ranked: list[tuple[int, int, int, dict[str, Any]]] = []
+    order = 0
+
+    def add(entry: dict[str, Any], rank: int | None) -> None:
+        nonlocal order
+        if rank is None:
+            return
+        ranked.append((rank, order, 0 if entry["market"] == "TW" else 1, entry))
+        order += 1
+
+    if has_cjk(cleaned) or cleaned.isdigit():
+        query_for_tw = cleaned.replace(" ", "") if has_cjk(cleaned) else cleaned
+        for entry in _load_tw_universe():
+            add(entry, _match_rank(query_for_tw, entry["code"], entry["name"]))
+
+    try:
+        for item in db.get_watchlist():
+            add(
+                {
+                    "symbol": item["symbol"],
+                    "code": item["symbol"].split(".")[0],
+                    "name": item.get("name") or item["symbol"],
+                    "market": item.get("market") or infer_market(item["symbol"]),
+                    "type": "EQUITY",
+                },
+                _match_rank(
+                    cleaned.replace(" ", "") if has_cjk(cleaned) else cleaned,
+                    item["symbol"],
+                    item.get("name") or "",
+                ),
+            )
+    except Exception as exc:
+        logger.warning("Watchlist search fallback failed: %s", exc)
+
+    if not has_cjk(cleaned) and not cleaned.isdigit() and len(cleaned) >= 2:
+        for quote in _yahoo_symbol_search(cleaned, limit):
+            add(
+                quote,
+                _match_rank(cleaned, quote["symbol"], quote["name"]),
+            )
+
+    ranked.sort(key=lambda row: (row[0], row[1], row[2], row[3]["symbol"]))
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for _rank, _order, _market_rank, entry in ranked:
+        symbol = entry["symbol"].upper()
+        if symbol in seen:
+            continue
+        seen.add(symbol)
+        results.append(
+            {
+                "symbol": symbol,
+                "code": entry["code"],
+                "name": entry["name"],
+                "market": entry["market"],
+                "type": entry.get("type", "EQUITY"),
+            }
+        )
+        if len(results) >= limit:
+            break
+
+    _SEARCH_CACHE[cache_key] = (now, results)
+    if len(_SEARCH_CACHE) > 256:
+        for stale_key in sorted(_SEARCH_CACHE, key=lambda k: _SEARCH_CACHE[k][0])[:128]:
+            _SEARCH_CACHE.pop(stale_key, None)
+    return [dict(item) for item in results]
 
 
 def _uses_volume_patch(symbol: str, interval: str) -> bool:

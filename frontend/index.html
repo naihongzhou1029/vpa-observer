@@ -10,7 +10,7 @@
   <title>VPA-Observer · 台美股量價看盤</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=20261210b" />
+  <link rel="stylesheet" href="/static/style.css?v=20261210c" />
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -27,10 +27,11 @@
           <input
             id="symbol-input"
             type="text"
-            placeholder="輸入代號如 2330 或 NVDA"
+            placeholder="輸入代號或公司名，如 2330、帆宣、NVDA"
             autocomplete="off"
             title="快速鍵：/ 或 Ctrl+E 聚焦，Shift+Enter 加入自選"
           />
+          <div id="symbol-suggest" class="symbol-suggest hidden" role="listbox" aria-label="搜尋建議"></div>
           <div class="symbol-tooltip" role="tooltip">
             <div class="tt-title">代號輸入格式（Yahoo Finance）</div>
             <div><span class="tt-key">台股個股/ETF</span> <code>2330</code>、<code>0050</code>（自動補 <code>.TW</code> / <code>.TWO</code>）</div>
@@ -128,6 +129,6 @@
   </main>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=20261210b"></script>
+  <script src="/static/app.js?v=20261210c"></script>
 </body>
 </html>
