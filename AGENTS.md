@@ -1,12 +1,28 @@
 # VPA-Observer Project Instructions
 
-## Redeploy Workflow (重新部署)
+## 部署目標：預設 NAS
 
-When the user asks to "重新部署" (redeploy / deploy) in this repository:
-1. Restart the backend service via `./devops.sh redeploy` (or `./devops.sh restart` followed by `open http://127.0.0.1:8050`).
-2. Ensure the backend process has restarted cleanly, the system app shortcut (`VPA-Observer.app` on macOS) is up to date, and the frontend URL (`http://127.0.0.1:8050`) is opened in a new tab of the system default browser.
+- 本專案預設部署目標一律為 NAS，改完原始碼就直接執行 `./deploy-nas.sh`，不需要先問。
+- 驗收網址固定為 `https://ds723-2nd-brain.tail047852.ts.net:8051`，不用本機 `127.0.0.1`。
+- 使用者說「重新部署」時，指的就是部署到 NAS。
 
-## 部署目標慣例
+## 本機部署：兩種時機
 
-- 使用者正在驗證手機端（iOS / 行動版面）時，預設部署目標為 NAS：一律執行 `./deploy-nas.sh` 並以 `https://ds723-2nd-brain.tail047852.ts.net:8051` 驗收，不用本機 `127.0.0.1`。
-- 本機 `./devops.sh restart` 只做語法檢查與快速冒煙測試；手機端效果確認一律以上 NAS 版本為準。
+- 正式釋出：使用者建立新的 git tag 或發 GitHub Release 後，除了部署 NAS，也同步部署本地：`./devops.sh redeploy`，更新 macOS 的 `VPA-Observer.app` 捷徑，並用系統預設瀏覽器開 `http://127.0.0.1:8050` 新分頁。
+- 使用者當次明說「也部署到本地」或「部署本機」時，同樣執行上述本機流程。
+- 其餘日常改動只部署 NAS，不動本機。
+- 本機 `./devops.sh restart` 平時只作為語法檢查與快速冒煙測試；行動版面與手機端效果一律以 NAS 版本為準。
+
+## 改動後即刻部署
+
+- 這是使用者個人自用的專案，需要立刻驗證，所以改完原始碼後直接部署 NAS，不必先徵詢。
+- 部署後回報三件事：`docker ps` 裡 `vpa-observer` 的容器狀態、已回歸的靜態檔版本字串、驗收網址。
+- 前端有改動時，同步把 `frontend/index.html` 的 `?v=` 版本參數往後跳一碼，避免瀏覽器沿用舊快取。
+- 純文件改動（`README.md`、`AGENTS.md`、`wiki/`）不需要部署。
+
+## 已知陷阱：圖上看不到 K 線
+
+- 症狀：只畫得出成交量柱，K 線與右側 VAP 分價量條都不見，右側價格軸出現與股價無關的區間（例如股價 25 卻顯示 65 至 175）。
+- 原因：在右側價格軸上拖曳，或滑鼠滾輪掃過軸，會把價格軸從自動縮放切成手動範圍；之後換代號只換資料、不重算刻度，K 線因此落在畫面外。成交量走獨立的覆蓋刻度所以照樣正常。
+- 解法：在右側價格軸雙擊即回到自動縮放，K 線與 VAP 立刻恢復（`lightweight-charts` 4.2.3 的 `axisDoubleClickReset` 預設開啟）。
+- 使用者回報這個症狀時，先請他雙擊價格軸確認，不要當成繪圖邏輯的缺陷去改程式；使用者已決定不加入強制 `autoScale` 的防護。
