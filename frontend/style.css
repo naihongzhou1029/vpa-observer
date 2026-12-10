@@ -1102,32 +1102,34 @@ button, input, select {
   }
 }
 
-/* ============ Legend focus: 查價模式 100%，瀏覽模式 65% 單列 ============ */
+/* ============ Legend focus（僅觸控裝置）: 查價模式 100%，瀏覽模式 65% 單列 ============ */
 #floating-legend {
   transform-origin: top left;
 }
 
-#floating-legend.legend-dim {
-  zoom: 0.65;
-  opacity: 0.92;
-}
+@media (pointer: coarse) {
+  #floating-legend.legend-dim {
+    zoom: 0.65;
+    opacity: 0.92;
+  }
 
-/* 瀏覽模式只留代號、公司名、時間單位、日期，隱藏開高低收與量能列 */
-#floating-legend.legend-dim .legend-head {
-  flex-wrap: nowrap;
-  margin-bottom: 0;
-  overflow: hidden;
-}
+  /* 瀏覽模式只留代號、公司名、時間單位、日期，隱藏開高低收與量能列 */
+  #floating-legend.legend-dim .legend-head {
+    flex-wrap: nowrap;
+    margin-bottom: 0;
+    overflow: hidden;
+  }
 
-#floating-legend.legend-dim .lg-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+  #floating-legend.legend-dim .lg-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
-#floating-legend.legend-dim .legend-ohlc,
-#floating-legend.legend-dim .legend-vpa {
-  display: none;
+  #floating-legend.legend-dim .legend-ohlc,
+  #floating-legend.legend-dim .legend-vpa {
+    display: none;
+  }
 }

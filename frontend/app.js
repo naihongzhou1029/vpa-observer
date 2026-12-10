@@ -68,9 +68,11 @@
   const floatingLegend = document.getElementById("floating-legend");
 
   // 查價模式（十字線按住中）：訊息框 100%；瀏覽模式：訊息框縮小單列
+  // 僅觸控裝置（iOS）生效，桌機維持完整圖例
+  const mqCoarsePointer = window.matchMedia("(pointer: coarse)");
   function setLegendInspecting(inspecting) {
     if (floatingLegend) {
-      floatingLegend.classList.toggle("legend-dim", !inspecting);
+      floatingLegend.classList.toggle("legend-dim", mqCoarsePointer.matches && !inspecting);
     }
   }
 
@@ -897,9 +899,66 @@
   symbolInput.addEventListener("focus", resetSymbolTooltip);
   symbolInput.addEventListener("mousedown", resetSymbolTooltip);
   symbolInput.addEventListener("input", resetSymbolTooltip);
+  function isTextEditable(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    const tag = (el.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      return !["button", "submit", "checkbox", "radio", "range", "color", "file"].includes(t);
+    }
+    return false;
+  }
+
+  function focusSymbolInput() {
+    symbolInput.focus();
+    try {
+      symbolInput.select();
+    } catch (_) {
+      // 忽略舊瀏覽器的選取失敗
+    }
+  }
+
   symbolInput.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       dismissSymbolTooltip();
+      return;
+    }
+    if (e.key === "Enter" && e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      btnAddWatchlist.click();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    // Ctrl+E / Cmd+E：隨時聚焦代號輸入框
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "e") {
+      e.preventDefault();
+      focusSymbolInput();
+      return;
+    }
+    const inEditable = isTextEditable(document.activeElement);
+    // Shift+Enter：非輸入情境直接觸發 +自選
+    if (e.key === "Enter" && e.shiftKey && !inEditable) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      btnAddWatchlist.click();
+      return;
+    }
+    // 單鍵 /：非輸入情境聚焦代號輸入框
+    if (
+      e.key === "/" &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !inEditable
+    ) {
+      e.preventDefault();
+      focusSymbolInput();
     }
   });
 
