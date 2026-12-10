@@ -10,6 +10,7 @@
 - 量能 20MA 基準與 VPA 訊號標記：自動計算每根 K 棒相對 20 期均量（`vol_ma20`）的量比，區分超大量（2.0x 以上）、高量（1.3 至 2.0x）、均量（0.7 至 1.3x）與縮量（低於 0.7x），並標記爆量長紅、爆量長黑、高量避雷針、高量下影線、量價背離等異常訊號與白色虛線 20MA 均量折線。
 - 可視範圍分價量表（VAP）：隨畫面縮放與平移即時重算當前可視區間的價格成交量分佈（可調 24 / 40 / 60 格），自動標示控制點（`POC`）與 70% 價值區間（`VA70%`）。
 - 觀察清單與多色標籤篩選：依台股（`TW`）與美股（`US`）分區顯示最新收盤價與漲跌幅，支援無色、紅、黃、綠多選標籤過濾，並自動整合證交所／櫃買中心與 Yahoo Finance 的台股中英文雙語名稱。
+- 投資筆記與日期星號：以股票為單位將筆記存成 Markdown（`data/notes/<代號>.md`），每個日期是一個第一階標題；有筆記的日期會在蠟燭下方顯示金色星號。桌機 Hover 星號顯示 Markdown 預覽，點擊星號、預覽或在圖上按右鍵即可開啟 WYSIWYG 編輯器；支援剪貼簿貼圖（Base64 內嵌）、自動存檔與版本衝突保護。手機版不顯示 Hover 預覽，點星號直接開全文（行動版為檢視導向，新增與刪除請在桌機右鍵操作）。
 - 代號與公司名稱模糊搜尋：查詢框輸入代號、公司名或其中一個字（例如 `帆`、`宣`、`帆宣`）即時列出部分符合的台股／美股標的，支援鍵盤上下鍵選擇，點擊即可載入 K 線。
 - 指數成交量自動補齊：針對 Yahoo Finance 缺漏成交量的指數，提供 `^TWII` 透過證交所盤後交易資訊（`FMTQIK`）補齊成交量，以及 `^SOX` 自動以 `SOXX` 同週期成交量回填。
 - 盤中與盤後排程同步：透過 `APScheduler` 依台北（`Asia/Taipei`）與紐約（`America/New_York`）交易時段自動執行盤中與盤後資料更新，無須手動刷新。
@@ -63,12 +64,29 @@
 | 美股個股 / ETF | `NVDA`、`MU`、`SPY`、`SOXX` | 直接輸入美股代號，或輸入 `NVIDIA` 等公司名稱 |
 | 市場指數 | `^TWII`、`^SOX`、`^GSPC`、`^IXIC`、`^DJI` | 指數類代號必須加上 `^` 前綴 |
 
+## 投資筆記
+
+右上角的「投資筆記」核取方塊控制蠟燭下方星號與 Hover 預覽的顯示，偏好會存在瀏覽器本機。把筆記關掉時仍可在圖上按右鍵編輯，動作會自動把顯示打開。
+
+- 在桌機蠟燭上按右鍵開啟選單：
+  - 編輯投資筆記：該日沒有筆記時視同新增，於新分頁開啟編輯器。
+  - 刪除投資筆記：刪除該日期區段；若同週／同月有多篇，選單會操作最新一篇並在標題下方提示。
+- 桌機 Hover 星號會顯示 Markdown 預覽；預覽預設出現在星號右下方，碰到視窗右緣會翻到左側，碰到下緣會翻到上方。點擊卡片或星號都會開啟編輯器。
+- 手機與觸控裝置不顯示 Hover 預覽，直接點星號開啟全文；週 K／月 K 的聚合星號會開啟最新一篇，編輯器右上角可切換同標的的其他日期。行動版保留原本的按住看價手勢，不提供右鍵選單。
+- 筆記檔名以股票為單位，例如 `data/notes/2330.TW.md`、`data/notes/NVDA.md`。檔案內每個日期是一個第一階標題（`# 2026-10-07`），編輯器頁首顯示的日期就是該標題，內文建議從 `##` 開始。
+- 編輯器支援 WYSIWYG 與 Markdown 雙模式、停止輸入約 0.9 秒後自動儲存、`Ctrl/Cmd+S` 立即儲存，以及 Toast UI 內建的 `Ctrl/Cmd+B` 粗體、`Ctrl/Cmd+I` 斜體、`Ctrl/Cmd+K` 連結等快速鍵。
+- 貼上剪貼簿圖片（或把圖片拖進編輯器）會自動縮圖到最長邊 1600 px、轉成 WebP／JPEG 後以 Base64 內嵌；圖片不會出現在圖表 Hover 預覽中，只顯示張數，避免預覽載入過大的資料。
+- 同一篇筆記在兩個分頁同時修改時，後儲存的一方會收到版本衝突提示，可選擇「載入最新版本」或「仍要覆蓋」，不會默默覆蓋。
+- `data/notes/` 已排除在 NAS 部署包之外，避免本機測試筆記覆蓋 NAS 上的正式筆記；要搬移筆記時請手動複製該目錄。
+
 ## 專案目錄結構
 
-- `backend/main.py`：FastAPI 入口、靜態檔案掛載與 REST API 端點（`/api/search`、`/api/watchlist`、`/api/bars`、`/api/sync`、`/api/status`、`/api/version`）
+- `backend/main.py`：FastAPI 入口、靜態檔案掛載與 REST API 端點（`/api/search`、`/api/watchlist`、`/api/bars`、`/api/notes`、`/api/sync`、`/api/status`、`/api/version`）；另提供 `/note` 獨立筆記編輯頁。
 - `backend/fetcher.py`：代號正規化 `normalize_symbol()`、公司名稱模糊搜尋 `search_symbols()`、Yahoo Finance / FinMind 抓取、指數補量與週／月 K 聚合
 - `backend/vpa.py`：20MA 量能分級與單根 VPA 異常訊號引擎 `analyze_vpa()`
+- `backend/notes.py`：投資筆記 Markdown 檔案讀寫、日期區段解析、Base64 圖片預覽剝除、原子寫入與版本衝突檢查
 - `backend/db.py`：SQLite 資料表初始化與觀察清單／OHLCV 讀寫
 - `backend/scheduler.py`：台美股盤中與盤後自動同步排程
-- `frontend/`：看盤前端頁面（`index.html`、`app.js`、`style.css`、`icon.png`、`preview.png`）
+- `frontend/`：看盤前端頁面（`index.html`、`app.js`、`style.css`、`icon.png`、`preview.png`）與筆記編輯頁（`note.html`、`note.js`、`note.css`）
+- `data/notes/`：以股票為單位的 Markdown 投資筆記（執行時自動建立，部署時不覆蓋 NAS 版本）
 - `devops.sh`：環境建置、服務啟停、系統捷徑安裝與資料同步腳本

@@ -9,17 +9,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import db, fetcher, scheduler, vpa
+from backend import db, fetcher, notes, scheduler, vpa
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+
+logger = logging.getLogger("vpa_observer.main")
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -84,6 +86,30 @@ class SyncRequest(BaseModel):
     full: bool = False
 
 
+class NoteSaveRequest(BaseModel):
+    content: str
+    base_revision: str | None = None
+    force: bool = False
+
+
+def _note_display_name(symbol: str) -> str:
+    """Return the watchlist display name for a note page, if known."""
+    try:
+        item = db.get_watchlist_item(symbol)
+    except Exception:  # pragma: no cover - note pages must survive a DB hiccup
+        logger.exception("Failed to read watchlist item for notes: %s", symbol)
+        return ""
+    if not item:
+        return ""
+    return str(item.get("name") or "")
+
+
+def _attach_note_name(payload: dict[str, Any]) -> dict[str, Any]:
+    """Add the display name used by the standalone note editor page."""
+    payload["name"] = _note_display_name(str(payload.get("symbol") or ""))
+    return payload
+
+
 @app.get("/api/watchlist")
 def api_get_watchlist() -> dict[str, Any]:
     """Return all saved watchlist items with latest daily snapshot."""
@@ -122,6 +148,81 @@ def api_update_watchlist_tags(symbol: str, req: WatchlistTagsRequest) -> dict[st
     return {"item": updated}
 
 
+@app.get("/api/notes/{symbol}")
+def api_get_notes(symbol: str, response: Response) -> dict[str, Any]:
+    """Return note dates, previews and file statistics for a symbol."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        payload = notes.get_summary(symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _attach_note_name(payload)
+
+
+@app.get("/api/notes/{symbol}/{date}")
+def api_get_note_section(
+    symbol: str, date: str, response: Response
+) -> dict[str, Any]:
+    """Return one date's Markdown section for the WYSIWYG editor."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        payload = notes.get_section(symbol, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _attach_note_name(payload)
+
+
+@app.put("/api/notes/{symbol}/{date}")
+def api_save_note_section(
+    symbol: str, date: str, req: NoteSaveRequest, response: Response
+) -> dict[str, Any]:
+    """Create or update one date's note section."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        payload = notes.save_section(
+            symbol,
+            date,
+            req.content,
+            base_revision=req.base_revision,
+            force=req.force,
+        )
+    except notes.NoteConflict as exc:
+        try:
+            current = notes.get_section(symbol, date)
+            current_notes = current.get("notes", [])
+            current_updated_at = current.get("updated_at")
+        except ValueError:
+            current_notes = []
+            current_updated_at = None
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "此筆記已在其他分頁被修改，請選擇載入最新版本或覆蓋。",
+                "content": exc.content,
+                "revision": exc.revision,
+                "notes": current_notes,
+                "updated_at": current_updated_at,
+            },
+        ) from exc
+    except ValueError as exc:
+        status = 413 if "過大" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    return _attach_note_name(payload)
+
+
+@app.delete("/api/notes/{symbol}/{date}")
+def api_delete_note_section(
+    symbol: str, date: str, response: Response
+) -> dict[str, Any]:
+    """Delete one date's note section from a symbol's Markdown file."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        payload = notes.delete_section(symbol, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _attach_note_name(payload)
+
+
 @app.get("/api/search")
 def api_search(
     q: str = Query(..., min_length=1, description="Ticker code or company name fragment"),
@@ -153,6 +254,12 @@ def api_get_bars(
     analysis = vpa.analyze_vpa(bars)
     watchlist_item = db.get_watchlist_item(canonical)
 
+    try:
+        note_meta = notes.get_summary(canonical)["notes"]
+    except (OSError, ValueError):
+        logger.exception("Failed to read investment notes for %s", canonical)
+        note_meta = []
+
     display_name = watchlist_item["name"] if watchlist_item else ""
     needs_bilingual = (
         market == "TW"
@@ -173,6 +280,7 @@ def api_get_bars(
         "bars": analysis["bars"],
         "vpa_markers": analysis["markers"],
         "summary": analysis["summary"],
+        "notes": note_meta,
     }
 
 
@@ -215,3 +323,7 @@ if FRONTEND_DIR.exists():
     @app.get("/")
     def serve_index() -> FileResponse:
         return FileResponse(str(FRONTEND_DIR / "index.html"))
+
+    @app.get("/note", include_in_schema=False)
+    def serve_note_editor() -> FileResponse:
+        return FileResponse(str(FRONTEND_DIR / "note.html"))

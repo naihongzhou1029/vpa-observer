@@ -50,6 +50,7 @@ tar --exclude='.git' \
     --exclude='data/*.db' \
     --exclude='data/*.db-shm' \
     --exclude='data/*.db-wal' \
+    --exclude='data/notes' \
     -czf - -C "${ROOT_DIR}" . | ssh "${NAS_HOST}" "cat > '${NAS_DIR}/src.tar.gz'"
 
 echo "==> 遠端解壓、重建並啟動容器..."

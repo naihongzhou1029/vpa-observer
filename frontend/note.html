@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>投資筆記 · VPA-Observer</title>
+  <link rel="icon" type="image/png" href="/static/icon.png" />
+  <link rel="apple-touch-icon" href="/static/icon.png" />
+  <link rel="stylesheet" href="https://uicdn.toast.com/editor/3.2.2/toastui-editor.min.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@toast-ui/editor@3.2.2/dist/theme/toastui-editor-dark.css" />
+  <link rel="stylesheet" href="/static/note.css?v=20261210d" />
+</head>
+<body class="note-page">
+  <header class="note-header">
+    <div class="note-head-left">
+      <a class="note-brand" href="/" title="回到看盤介面">
+        <img src="/static/icon.png" alt="" class="note-logo" />
+        <span class="note-brand-text">VPA-Observer</span>
+      </a>
+      <span class="note-sep">/</span>
+      <span id="note-symbol" class="note-symbol">--</span>
+      <span id="note-name" class="note-name"></span>
+      <span id="note-date-badge" class="note-date-badge">--</span>
+      <span id="note-new-badge" class="note-new-badge hidden">新增</span>
+    </div>
+    <div class="note-head-right">
+      <label class="note-date-picker" title="切換同一標的的其他筆記日期">
+        <span>其他日期</span>
+        <select id="note-date-select"></select>
+      </label>
+      <span id="note-save-status" class="note-save-status" aria-live="polite">
+        <i class="note-status-dot"></i>
+        <span id="note-save-text">載入中…</span>
+      </span>
+      <a class="note-back" href="/" title="回到看盤介面">← 看盤</a>
+    </div>
+  </header>
+
+  <div id="note-load-error" class="note-banner note-error hidden"></div>
+  <div id="note-conflict" class="note-banner note-conflict hidden">
+    <div class="note-conflict-copy">
+      <strong>此筆記已在其他分頁被修改。</strong>
+      <span>為避免覆蓋別人的內容，自動儲存已暫停。</span>
+    </div>
+    <div class="note-conflict-actions">
+      <button type="button" id="note-conflict-reload" class="note-btn">載入最新版本</button>
+      <button type="button" id="note-conflict-overwrite" class="note-btn note-btn-danger">仍要覆蓋</button>
+    </div>
+  </div>
+
+  <main id="note-editor-wrap" class="note-editor-wrap">
+    <div id="toast-editor" class="note-toast-editor"></div>
+    <textarea id="note-fallback" class="note-fallback hidden" spellcheck="false"
+      placeholder="在這裡開始記錄…（富文本編輯器載入失敗，已切換為 Markdown 純文字模式）"></textarea>
+  </main>
+
+  <footer class="note-footer">
+    <span id="note-hint" class="note-hint">自動儲存 · Ctrl/Cmd+S 立即儲存 · Ctrl/Cmd+B / I / K 粗體、斜體、連結 · 貼上剪貼簿圖片會壓縮後以 Base64 嵌入 · 關閉分頁不影響已儲存內容</span>
+    <span id="note-stats" class="note-stats"></span>
+  </footer>
+
+  <div id="note-toast" class="note-toast hidden"></div>
+
+  <script src="https://uicdn.toast.com/editor/3.2.2/toastui-editor-all.min.js"></script>
+  <script src="/static/note.js?v=20261210d"></script>
+</body>
+</html>

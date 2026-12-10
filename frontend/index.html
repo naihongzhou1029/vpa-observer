@@ -10,7 +10,7 @@
   <title>VPA-Observer · 台美股量價看盤</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=20261210c" />
+  <link rel="stylesheet" href="/static/style.css?v=20261210d" />
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -57,6 +57,10 @@
     </div>
 
     <div class="topbar-right">
+      <label class="toggle-chip" title="顯示或隱藏投資筆記星號與 Markdown 預覽">
+        <input type="checkbox" id="chk-notes" checked />
+        <span>投資筆記</span>
+      </label>
       <label class="toggle-chip" title="顯示或隱藏 VPA 訊號標記">
         <input type="checkbox" id="chk-vpa-markers" checked />
         <span>VPA 標記</span>
@@ -107,6 +111,7 @@
     <section class="chart-stage">
       <div id="chart-container" class="chart-container">
         <canvas id="vap-canvas" class="vap-canvas"></canvas>
+        <div id="note-stars" class="note-stars"></div>
         <div id="floating-legend" class="floating-legend legend-dim">
           <div class="legend-head">
             <span id="lg-symbol" class="lg-symbol">--</span>
@@ -128,7 +133,20 @@
     </section>
   </main>
 
+  <div id="note-preview" class="note-preview hidden" role="dialog" aria-label="投資筆記預覽"></div>
+  <div id="note-menu-backdrop" class="note-menu-backdrop hidden"></div>
+  <div id="note-menu" class="note-menu hidden" role="menu" aria-label="投資筆記選單">
+    <div class="note-menu-head">
+      <div id="note-menu-title" class="note-menu-title">--</div>
+      <div id="note-menu-sub" class="note-menu-sub"></div>
+    </div>
+    <button type="button" id="note-menu-edit" class="note-menu-item" role="menuitem">✎ 編輯投資筆記</button>
+    <button type="button" id="note-menu-delete" class="note-menu-item danger" role="menuitem">🗑 刪除投資筆記</button>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=20261210c"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+  <script src="/static/app.js?v=20261210d"></script>
 </body>
 </html>

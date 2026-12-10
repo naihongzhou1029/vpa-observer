@@ -23,10 +23,12 @@
     twColorMode: true, // true: 紅漲綠跌, false: 綠漲紅跌
     showMarkers: true,
     showVap: true,
+    showNotes: true,
     vapBins: 40,
     bars: [],
     barMap: new Map(),
     markers: [],
+    notes: [],
     watchlist: [],
     activeTagFilters: new Set(),
     suggestions: [],
@@ -61,6 +63,15 @@
   const loadingText = document.getElementById("loading-text");
   const vapReadout = document.getElementById("vap-readout");
   const toastEl = document.getElementById("toast");
+  const chkNotes = document.getElementById("chk-notes");
+  const noteStarsLayer = document.getElementById("note-stars");
+  const notePreview = document.getElementById("note-preview");
+  const noteMenu = document.getElementById("note-menu");
+  const noteMenuBackdrop = document.getElementById("note-menu-backdrop");
+  const noteMenuTitle = document.getElementById("note-menu-title");
+  const noteMenuSub = document.getElementById("note-menu-sub");
+  const noteMenuEdit = document.getElementById("note-menu-edit");
+  const noteMenuDelete = document.getElementById("note-menu-delete");
 
   const lgSymbol = document.getElementById("lg-symbol");
   const lgName = document.getElementById("lg-name");
@@ -616,7 +627,698 @@
     `;
   }
 
-  chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleVapRedraw);
+  // ---------------- 投資筆記：星號、Markdown 預覽、右鍵選單 ----------------
+  const NOTE_TZ = { TW: "Asia/Taipei", US: "America/New_York" };
+  const noteDateKeyFormatters = new Map();
+  const noteDateLabelFormatter = new Intl.DateTimeFormat("zh-TW", {
+    timeZone: "UTC",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+  });
+  const noteDateShortFormatter = new Intl.DateTimeFormat("zh-TW", {
+    timeZone: "UTC",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+  });
+
+  let noteStarItems = [];
+  let noteStarRaf = null;
+  let notePreviewHideTimer = null;
+  let notePreviewMetas = null;
+  let noteMenuTarget = null;
+  let noteNotesChannel = null;
+  let noteRefreshTimer = null;
+  let lastNoteRefreshAt = 0;
+
+  function localDateKey(tsSec, market = state.market) {
+    const tz = NOTE_TZ[market] || NOTE_TZ.US;
+    let fmt = noteDateKeyFormatters.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+      noteDateKeyFormatters.set(tz, fmt);
+    }
+    const parts = fmt.formatToParts(new Date(tsSec * 1000));
+    const pick = (type) => {
+      const part = parts.find((p) => p.type === type);
+      return part ? part.value : "";
+    };
+    return `${pick("year")}-${pick("month")}-${pick("day")}`;
+  }
+
+  function todayDateKey(market = state.market) {
+    return localDateKey(Date.now() / 1000, market);
+  }
+
+  function parseNoteDate(dateStr) {
+    const [year, month, day] = String(dateStr || "").split("-").map(Number);
+    return new Date(Date.UTC(year, month - 1, day, 12));
+  }
+
+  function formatNoteDate(dateStr) {
+    if (!dateStr) return "";
+    return noteDateLabelFormatter.format(parseNoteDate(dateStr));
+  }
+
+  function formatNoteDateShort(dateStr) {
+    if (!dateStr) return "";
+    return noteDateShortFormatter.format(parseNoteDate(dateStr));
+  }
+
+  function isoWeekKey(dateStr) {
+    const [year, month, day] = String(dateStr || "").split("-").map(Number);
+    const dt = new Date(Date.UTC(year, month - 1, day));
+    const weekday = dt.getUTCDay() || 7;
+    dt.setUTCDate(dt.getUTCDate() + 4 - weekday);
+    const isoYear = dt.getUTCFullYear();
+    const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+    const week = Math.ceil(((dt - yearStart) / 86400000 + 1) / 7);
+    return `${isoYear}-W${String(week).padStart(2, "0")}`;
+  }
+
+  function notePeriodKey(dateStr, interval) {
+    if (interval === "1w") return isoWeekKey(dateStr);
+    if (interval === "1mo") return String(dateStr || "").slice(0, 7);
+    return dateStr;
+  }
+
+  function noteEditorUrl(symbol, date, market = state.market) {
+    const namePart =
+      state.name && state.name !== symbol
+        ? `&name=${encodeURIComponent(state.name)}`
+        : "";
+    return `/note?symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(
+      date
+    )}&market=${encodeURIComponent(market)}${namePart}`;
+  }
+
+  function openInNewTab(url) {
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.target = "_blank";
+    anchor.rel = "noopener";
+    anchor.style.display = "none";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  function notePreviewAllowed() {
+    return !isMobileLayout() && !isCoarsePointer();
+  }
+
+  function renderMarkdownSafe(markdown) {
+    const text = String(markdown || "");
+    if (window.marked && typeof window.marked.parse === "function") {
+      try {
+        const html = window.marked.parse(text, { gfm: true, breaks: true });
+        if (window.DOMPurify) {
+          return window.DOMPurify.sanitize(html, {
+            FORBID_TAGS: ["style", "iframe", "form", "input", "button", "textarea", "select", "img"],
+            FORBID_ATTR: ["style"],
+          });
+        }
+        return html;
+      } catch (_) {
+        // fall through to plain text
+      }
+    }
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML.replace(/\r?\n/g, "<br>");
+  }
+
+  function clearNoteStars() {
+    noteStarItems = [];
+    if (noteStarsLayer) noteStarsLayer.innerHTML = "";
+    hideNotePreview();
+  }
+
+  function buildNoteStars() {
+    clearNoteStars();
+    if (!state.showNotes || !state.notes.length || !state.bars.length) return;
+
+    const interval = state.interval;
+    const groups = new Map();
+    const addMeta = (idx, meta) => {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.bars.length) return;
+      let group = groups.get(idx);
+      if (!group) {
+        group = { idx, metas: [] };
+        groups.set(idx, group);
+      }
+      group.metas.push(meta);
+    };
+
+    if (interval === "1w" || interval === "1mo") {
+      const barKeyToIdx = new Map();
+      state.bars.forEach((bar, idx) => {
+        barKeyToIdx.set(notePeriodKey(localDateKey(bar.time), interval), idx);
+      });
+      for (const meta of state.notes) {
+        addMeta(barKeyToIdx.get(notePeriodKey(meta.date, interval)), meta);
+      }
+    } else {
+      const dateToIdx = new Map();
+      state.bars.forEach((bar, idx) => {
+        dateToIdx.set(localDateKey(bar.time), idx);
+      });
+      for (const meta of state.notes) {
+        addMeta(dateToIdx.get(meta.date), meta);
+      }
+    }
+
+    for (const group of groups.values()) {
+      const metas = group.metas
+        .slice()
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      const latest = metas[metas.length - 1];
+      if (!latest) continue;
+
+      const starEl = document.createElement("a");
+      starEl.className = "note-star";
+      starEl.href = noteEditorUrl(state.symbol, latest.date);
+      starEl.target = "_blank";
+      starEl.rel = "noopener";
+      starEl.dataset.date = latest.date;
+      starEl.dataset.idx = String(group.idx);
+      starEl.title =
+        metas.length > 1
+          ? `${formatNoteDate(metas[0].date)} 起共 ${metas.length} 篇投資筆記`
+          : `${formatNoteDate(latest.date)} 投資筆記`;
+      starEl.setAttribute(
+        "aria-label",
+        `${formatNoteDate(latest.date)} 投資筆記，${metas.length} 篇`
+      );
+
+      const glyph = document.createElement("span");
+      glyph.className = "note-star-glyph";
+      glyph.textContent = "★";
+      starEl.append(glyph);
+
+      if (metas.length > 1) {
+        const count = document.createElement("span");
+        count.className = "note-star-count";
+        count.textContent = String(metas.length);
+        starEl.append(count);
+      }
+
+      starEl.addEventListener("mouseenter", () => showNotePreview(starEl, metas));
+      starEl.addEventListener("mouseleave", () => scheduleHideNotePreview());
+      starEl.addEventListener("focus", () => {
+        if (notePreviewAllowed()) showNotePreview(starEl, metas);
+      });
+      starEl.addEventListener("blur", () => scheduleHideNotePreview());
+      starEl.addEventListener("click", () => hideNotePreview());
+
+      noteStarsLayer.append(starEl);
+      noteStarItems.push({ el: starEl, idx: group.idx, metas });
+    }
+    scheduleNoteStarLayout();
+  }
+
+  function positionNoteStars() {
+    if (!noteStarItems.length) return;
+    const width = chartContainer.clientWidth;
+    const priceScaleWidth = chart.priceScale("right").width() || 0;
+    const plotRight = Math.max(0, width - priceScaleWidth);
+    const placements = [];
+
+    for (const item of noteStarItems) {
+      const bar = state.bars[item.idx];
+      if (!bar) {
+        item.el.classList.add("note-star-hidden");
+        continue;
+      }
+      const x = chart.timeScale().timeToCoordinate(bar.time);
+      const y = candleSeries.priceToCoordinate(bar.low);
+      if (x == null || y == null || x < -14 || x > plotRight + 14) {
+        item.el.classList.add("note-star-hidden");
+        continue;
+      }
+      placements.push({ item, x, top: y + 14 });
+    }
+
+    // Consecutive dates are only a few pixels apart when zoomed out. Stagger
+    // overlapping stars downwards so each one keeps its own hover target.
+    placements.sort((a, b) => a.x - b.x || a.top - b.top);
+    const step = isMobileLayout() || isCoarsePointer() ? 30 : 20;
+    const placed = [];
+    for (const placement of placements) {
+      let top = placement.top;
+      let guard = 0;
+      while (
+        guard < 6 &&
+        placed.some(
+          (other) =>
+            Math.abs(other.x - placement.x) < 16 &&
+            Math.abs(other.top - top) < step - 1
+        )
+      ) {
+        top += step;
+        guard += 1;
+      }
+      if (guard >= 6) {
+        placement.item.el.classList.add("note-star-hidden");
+        continue;
+      }
+      placement.item.el.classList.remove("note-star-hidden");
+      placement.item.el.style.left = `${Math.round(placement.x)}px`;
+      placement.item.el.style.top = `${Math.round(top)}px`;
+      placed.push({ x: placement.x, top });
+    }
+  }
+
+  function scheduleNoteStarLayout() {
+    if (noteStarRaf) return;
+    noteStarRaf = requestAnimationFrame(() => {
+      noteStarRaf = null;
+      positionNoteStars();
+    });
+  }
+
+  function cancelHideNotePreview() {
+    clearTimeout(notePreviewHideTimer);
+    notePreviewHideTimer = null;
+  }
+
+  function scheduleHideNotePreview(delay = 220) {
+    cancelHideNotePreview();
+    notePreviewHideTimer = setTimeout(hideNotePreview, delay);
+  }
+
+  function hideNotePreview() {
+    cancelHideNotePreview();
+    notePreviewMetas = null;
+    notePreview.classList.add("hidden");
+    notePreview.innerHTML = "";
+  }
+
+  function positionNotePreview(anchorEl) {
+    const rect = anchorEl.getBoundingClientRect();
+    const gap = 10;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const width = notePreview.offsetWidth;
+    const height = notePreview.offsetHeight;
+
+    let left = rect.right + gap;
+    let top = rect.bottom + gap;
+
+    if (left + width > viewportWidth - 8) {
+      left = rect.left - width - gap;
+    }
+    if (top + height > viewportHeight - 8) {
+      top = rect.top - height - gap;
+    }
+    left = Math.max(8, Math.min(viewportWidth - width - 8, left));
+    top = Math.max(8, Math.min(viewportHeight - height - 8, top));
+
+    notePreview.style.left = `${Math.round(left)}px`;
+    notePreview.style.top = `${Math.round(top)}px`;
+  }
+
+  function showNotePreview(starEl, metas) {
+    if (!notePreviewAllowed() || !metas || !metas.length) return;
+    cancelHideNotePreview();
+    hideNoteMenu();
+
+    const sorted = metas
+      .slice()
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    notePreviewMetas = sorted;
+    const latest = sorted[sorted.length - 1];
+    const multiple = sorted.length > 1;
+
+    notePreview.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "note-preview-head";
+    const symbolEl = document.createElement("span");
+    symbolEl.className = "note-preview-symbol";
+    symbolEl.textContent = state.symbol;
+    const periodEl = document.createElement("span");
+    periodEl.className = "note-preview-period";
+    periodEl.textContent = multiple
+      ? `${formatNoteDateShort(sorted[0].date)} 至 ${formatNoteDateShort(latest.date)}`
+      : formatNoteDate(latest.date);
+    head.append(symbolEl, periodEl);
+    if (multiple) {
+      const countEl = document.createElement("span");
+      countEl.className = "note-preview-count";
+      countEl.textContent = `${sorted.length} 篇`;
+      head.append(countEl);
+    }
+    notePreview.append(head);
+
+    const body = document.createElement("div");
+    body.className = "note-preview-body";
+    for (const note of sorted) {
+      const noteEl = document.createElement("div");
+      noteEl.className = "note-preview-note";
+
+      const dateLink = document.createElement("a");
+      dateLink.className = "note-preview-date";
+      dateLink.href = noteEditorUrl(state.symbol, note.date);
+      dateLink.target = "_blank";
+      dateLink.rel = "noopener";
+      dateLink.textContent = formatNoteDate(note.date);
+      noteEl.append(dateLink);
+
+      if (note.title) {
+        const titleEl = document.createElement("span");
+        titleEl.className = "note-preview-image-count";
+        titleEl.textContent = note.title;
+        noteEl.append(titleEl);
+      }
+      if (note.image_count) {
+        const imageEl = document.createElement("span");
+        imageEl.className = "note-preview-image-count";
+        imageEl.textContent = ` · 🖼️ ${note.image_count}`;
+        noteEl.append(imageEl);
+      }
+
+      const mdEl = document.createElement("div");
+      mdEl.className = "note-preview-md";
+      mdEl.innerHTML = renderMarkdownSafe(note.preview);
+      noteEl.append(mdEl);
+      body.append(noteEl);
+    }
+    notePreview.append(body);
+
+    const footer = document.createElement("div");
+    footer.className = "note-preview-footer";
+    const hintEl = document.createElement("span");
+    hintEl.textContent = "點擊卡片開啟完整筆記";
+    const targetEl = document.createElement("strong");
+    targetEl.textContent = `${formatNoteDateShort(latest.date)} ↗`;
+    footer.append(hintEl, targetEl);
+    notePreview.append(footer);
+
+    notePreview.classList.remove("hidden");
+    notePreview.style.visibility = "hidden";
+    notePreview.style.left = "0px";
+    notePreview.style.top = "0px";
+    positionNotePreview(starEl);
+    notePreview.style.visibility = "";
+  }
+
+  function barIndexAtPoint(clientX, clientY) {
+    if (!state.bars.length) return null;
+    if (loadingOverlay && !loadingOverlay.classList.contains("hidden")) return null;
+    const rect = chartContainer.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    if (x < 0 || y < 0 || x > chartContainer.clientWidth || y > chartContainer.clientHeight) {
+      return null;
+    }
+    const priceScaleWidth = chart.priceScale("right").width() || 0;
+    const timeScaleApi = chart.timeScale();
+    const timeScaleHeight =
+      typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+    if (x > chartContainer.clientWidth - priceScaleWidth) return null;
+    if (timeScaleHeight && y > chartContainer.clientHeight - timeScaleHeight) return null;
+
+    const logical = timeScaleApi.coordinateToLogical(x);
+    if (logical == null || !Number.isFinite(logical)) return null;
+    const idx = Math.round(logical);
+    if (idx < 0 || idx >= state.bars.length) return null;
+    return idx;
+  }
+
+  function collectNoteTarget(idx) {
+    const bar = state.bars[idx];
+    if (!bar) return null;
+    const barDate = localDateKey(bar.time);
+
+    if (state.interval === "1w" || state.interval === "1mo") {
+      const periodKey = notePeriodKey(barDate, state.interval);
+      const metas = state.notes
+        .filter((note) => notePeriodKey(note.date, state.interval) === periodKey)
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      let targetDate = barDate;
+      const today = todayDateKey();
+      if (barDate > today) targetDate = today;
+      if (metas.length) targetDate = metas[metas.length - 1].date;
+      return {
+        idx,
+        bar,
+        barDate,
+        date: targetDate,
+        metas,
+        meta: state.notes.find((note) => note.date === targetDate) || null,
+      };
+    }
+
+    const metas = state.notes
+      .filter((note) => note.date === barDate)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    return {
+      idx,
+      bar,
+      barDate,
+      date: barDate,
+      metas,
+      meta: state.notes.find((note) => note.date === barDate) || null,
+    };
+  }
+
+  function hideNoteMenu() {
+    noteMenu.classList.add("hidden");
+    noteMenuBackdrop.classList.add("hidden");
+    noteMenuTarget = null;
+    if (noteMenu.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+  }
+
+  function openNoteMenu(clientX, clientY, idx) {
+    const target = collectNoteTarget(idx);
+    if (!target) return false;
+    hideNotePreview();
+    noteMenuTarget = target;
+
+    noteMenuTitle.textContent = formatNoteDate(target.date);
+    const bits = [state.symbol];
+    if (target.meta && target.meta.title) bits.push(target.meta.title);
+    if (!target.meta) {
+      bits.push("尚無筆記，編輯即新增");
+    } else if (target.metas.length > 1) {
+      const unit = state.interval === "1mo" ? "月" : "週";
+      bits.push(`此${unit}共 ${target.metas.length} 篇，將操作最新一篇`);
+    } else {
+      bits.push("已有筆記");
+    }
+    noteMenuSub.textContent = bits.join(" · ");
+    noteMenuEdit.disabled = false;
+    noteMenuDelete.disabled = !target.meta;
+
+    noteMenu.classList.remove("hidden");
+    noteMenuBackdrop.classList.remove("hidden");
+    noteMenu.style.visibility = "hidden";
+    noteMenu.style.left = "0px";
+    noteMenu.style.top = "0px";
+
+    const width = noteMenu.offsetWidth;
+    const height = noteMenu.offsetHeight;
+    const gap = 6;
+    let left = clientX + gap;
+    let top = clientY + gap;
+    if (left + width > window.innerWidth - 8) left = clientX - width - gap;
+    if (top + height > window.innerHeight - 8) top = clientY - height - gap;
+    left = Math.max(8, Math.min(window.innerWidth - width - 8, left));
+    top = Math.max(8, Math.min(window.innerHeight - height - 8, top));
+    noteMenu.style.left = `${Math.round(left)}px`;
+    noteMenu.style.top = `${Math.round(top)}px`;
+    noteMenu.style.visibility = "";
+    setTimeout(() => noteMenuEdit.focus(), 0);
+    return true;
+  }
+
+  async function refreshNotes(force = false) {
+    if (!state.symbol) return;
+    const now = Date.now();
+    if (!force && now - lastNoteRefreshAt < 1500) return;
+    lastNoteRefreshAt = now;
+    try {
+      const data = await fetchJson(`/api/notes/${encodeURIComponent(state.symbol)}`, {
+        cache: "no-store",
+      });
+      if (data.symbol !== state.symbol) return;
+      state.notes = data.notes || [];
+      hideNotePreview();
+      hideNoteMenu();
+      buildNoteStars();
+    } catch (_) {
+      // A missing notes endpoint should never break chart browsing.
+    }
+  }
+
+  function broadcastNotesChange(action, date) {
+    try {
+      if (!noteNotesChannel) {
+        noteNotesChannel = new BroadcastChannel("vpa-notes");
+      }
+      noteNotesChannel.postMessage({
+        symbol: state.symbol,
+        action,
+        date,
+        at: Date.now(),
+      });
+    } catch (_) {
+      // BroadcastChannel is optional (older Safari).
+    }
+  }
+
+  function setNotesVisible(visible) {
+    state.showNotes = !!visible;
+    if (chkNotes) chkNotes.checked = state.showNotes;
+    try {
+      localStorage.setItem("vpa-show-notes", state.showNotes ? "1" : "0");
+    } catch (_) {}
+    if (!state.showNotes) {
+      hideNotePreview();
+      hideNoteMenu();
+    }
+    buildNoteStars();
+  }
+
+  function readNotesPreference() {
+    let stored = null;
+    try {
+      stored = localStorage.getItem("vpa-show-notes");
+    } catch (_) {}
+    state.showNotes = stored !== "0";
+    if (chkNotes) chkNotes.checked = state.showNotes;
+  }
+
+  function openNoteEditor(date) {
+    openInNewTab(noteEditorUrl(state.symbol, date));
+  }
+
+  async function deleteNoteTarget() {
+    const target = noteMenuTarget;
+    if (!target || !target.meta) return;
+    const label = `${state.symbol} ${formatNoteDate(target.date)}`;
+    if (!window.confirm(`確定刪除 ${label} 的投資筆記？\n此動作無法復原。`)) return;
+
+    noteMenuDelete.disabled = true;
+    try {
+      const res = await fetchJson(
+        `/api/notes/${encodeURIComponent(state.symbol)}/${encodeURIComponent(
+          target.date
+        )}`,
+        { method: "DELETE", cache: "no-store" }
+      );
+      if (res.deleted) {
+        state.notes = res.notes || [];
+        hideNoteMenu();
+        buildNoteStars();
+        showToast(`已刪除 ${label} 的投資筆記`);
+        broadcastNotesChange("delete", target.date);
+      } else {
+        showToast("找不到該日筆記，已重新整理");
+        await refreshNotes(true);
+        hideNoteMenu();
+      }
+    } catch (err) {
+      showToast(`刪除筆記失敗: ${err.message}`);
+      noteMenuDelete.disabled = false;
+    }
+  }
+
+  notePreview.addEventListener("mouseenter", cancelHideNotePreview);
+  notePreview.addEventListener("mouseleave", () => scheduleHideNotePreview());
+  notePreview.addEventListener("focusin", cancelHideNotePreview);
+  notePreview.addEventListener("focusout", () => scheduleHideNotePreview());
+  notePreview.addEventListener("click", (event) => {
+    if (event.target.closest("a")) return;
+    if (!notePreviewMetas || !notePreviewMetas.length) return;
+    const latest = notePreviewMetas[notePreviewMetas.length - 1];
+    openNoteEditor(latest.date);
+  });
+
+  noteMenuEdit.addEventListener("click", () => {
+    if (!noteMenuTarget) return;
+    if (!state.showNotes) setNotesVisible(true);
+    const date = noteMenuTarget.date;
+    hideNoteMenu();
+    openNoteEditor(date);
+  });
+
+  noteMenuDelete.addEventListener("click", () => {
+    deleteNoteTarget();
+  });
+
+  noteMenuBackdrop.addEventListener("click", hideNoteMenu);
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      hideNoteMenu();
+      hideNotePreview();
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    hideNoteMenu();
+    hideNotePreview();
+  });
+
+  chartContainer.addEventListener("contextmenu", (event) => {
+    // Mobile long-press already drives the crosshair inspection gesture; only
+    // a real mouse right-click should open the note menu.
+    const pointerType = event.pointerType;
+    if (pointerType ? pointerType !== "mouse" : isCoarsePointer()) return;
+    const idx = barIndexAtPoint(event.clientX, event.clientY);
+    if (idx == null) return;
+    event.preventDefault();
+    openNoteMenu(event.clientX, event.clientY, idx);
+  });
+
+  chartContainer.addEventListener("pointerdown", () => hideNotePreview(), {
+    passive: true,
+  });
+
+  chartContainer.addEventListener(
+    "wheel",
+    () => {
+      hideNotePreview();
+      hideNoteMenu();
+      scheduleNoteStarLayout();
+    },
+    { passive: true }
+  );
+
+  chartContainer.addEventListener("pointermove", scheduleNoteStarLayout, {
+    passive: true,
+  });
+
+  try {
+    noteNotesChannel = new BroadcastChannel("vpa-notes");
+    noteNotesChannel.addEventListener("message", (event) => {
+      const data = event.data || {};
+      if (data.symbol !== state.symbol) return;
+      clearTimeout(noteRefreshTimer);
+      noteRefreshTimer = setTimeout(() => refreshNotes(true), 450);
+    });
+  } catch (_) {
+    noteNotesChannel = null;
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refreshNotes();
+  });
+
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+    scheduleVapRedraw();
+    scheduleNoteStarLayout();
+  });
   chart.subscribeCrosshairMove((param) => {
     if (!param || !param.time) {
       setLegendInspecting(false);
@@ -636,6 +1338,7 @@
       height: chartContainer.clientHeight,
     });
     scheduleVapRedraw();
+    scheduleNoteStarLayout();
   });
   resizeObserver.observe(chartContainer);
 
@@ -647,6 +1350,7 @@
       timeScale: { rightOffset: chartRightOffset() },
     });
     scheduleVapRedraw();
+    scheduleNoteStarLayout();
   }
 
   let viewportTimer = null;
@@ -656,6 +1360,8 @@
       closeSuggestions();
       syncSidebarForViewport();
       refreshChartForViewport();
+      hideNoteMenu();
+      hideNotePreview();
     }, 120);
   }
 
@@ -842,6 +1548,7 @@
       state.interval = data.interval;
       state.bars = data.bars || [];
       state.markers = data.vpa_markers || [];
+      state.notes = data.notes || [];
       state.barMap = new Map(state.bars.map((b) => [b.time, b]));
 
       // Adjust time axis visibility for daily vs intraday
@@ -860,6 +1567,8 @@
         });
       }
       scheduleVapRedraw();
+      buildNoteStars();
+      scheduleNoteStarLayout();
       renderWatchlist();
       setLegendInspecting(false);
     } catch (err) {
@@ -1226,6 +1935,10 @@
     });
   });
 
+  chkNotes.addEventListener("change", () => {
+    setNotesVisible(chkNotes.checked);
+  });
+
   chkVpaMarkers.addEventListener("change", () => {
     state.showMarkers = chkVpaMarkers.checked;
     applyChartSeriesData();
@@ -1298,6 +2011,7 @@
 
   // Boot
   (async function init() {
+    readNotesPreference();
     setToolbarCollapsed(initToolbarCollapsed(), false);
     syncSidebarForViewport();
     // Mobile default: keep watchlist drawer closed so chart is usable immediately
