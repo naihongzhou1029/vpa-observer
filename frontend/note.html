@@ -10,9 +10,16 @@
   <title>投資筆記 · VPA-Observer</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="https://uicdn.toast.com/editor/3.2.2/toastui-editor.min.css" />
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@toast-ui/editor@3.2.2/dist/theme/toastui-editor-dark.css" />
-  <link rel="stylesheet" href="/static/note.css?v=20261210d" />
+  <link rel="stylesheet" href="/static/note.css?v=20261211d" />
+  <script type="importmap">
+    {
+      "imports": {
+        "@codemirror/state": "https://esm.sh/@codemirror/state@6.5.2/es2022/state.mjs",
+        "@codemirror/view": "https://esm.sh/@codemirror/view@6.36.5?deps=@codemirror/state@6.5.2&target=es2022",
+        "@codemirror/commands": "https://esm.sh/@codemirror/commands@6.8.0?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.5&target=es2022"
+      }
+    }
+  </script>
 </head>
 <body class="note-page">
   <header class="note-header">
@@ -52,20 +59,77 @@
     </div>
   </div>
 
-  <main id="note-editor-wrap" class="note-editor-wrap">
-    <div id="toast-editor" class="note-toast-editor"></div>
-    <textarea id="note-fallback" class="note-fallback hidden" spellcheck="false"
-      placeholder="在這裡開始記錄…（富文本編輯器載入失敗，已切換為 Markdown 純文字模式）"></textarea>
+  <main id="note-workspace" class="note-workspace">
+    <section class="note-editor-pane">
+      <div id="note-toolbar" class="note-toolbar">
+        <div id="note-toolbar-buttons" class="note-toolbar-buttons">
+          <button type="button" class="note-tool-btn" data-cmd="h2" title="第二階標題">H2</button>
+          <button type="button" class="note-tool-btn" data-cmd="h3" title="第三階標題">H3</button>
+          <span class="note-tool-sep"></span>
+          <button type="button" class="note-tool-btn is-bold" data-cmd="bold" title="粗體（Ctrl/Cmd+B）">B</button>
+          <button type="button" class="note-tool-btn is-italic" data-cmd="italic" title="斜體（Ctrl/Cmd+I）">I</button>
+          <button type="button" class="note-tool-btn is-strike" data-cmd="strike" title="刪除線">S</button>
+          <button type="button" class="note-tool-btn is-code" data-cmd="code" title="行內程式碼">&lt;/&gt;</button>
+          <span class="note-tool-sep"></span>
+          <button type="button" class="note-tool-btn" data-cmd="ul" title="項目符號">●</button>
+          <button type="button" class="note-tool-btn" data-cmd="ol" title="編號清單">1.</button>
+          <button type="button" class="note-tool-btn" data-cmd="task" title="待辦清單">☑</button>
+          <button type="button" class="note-tool-btn" data-cmd="quote" title="引用">❝</button>
+          <button type="button" class="note-tool-btn" data-cmd="hr" title="分隔線">―</button>
+          <span class="note-tool-sep"></span>
+          <button type="button" class="note-tool-btn" data-cmd="link" title="連結（Ctrl/Cmd+K）">🔗</button>
+          <button type="button" class="note-tool-btn" data-cmd="image" title="插入圖片">🖼</button>
+        </div>
+        <div class="note-toolbar-tail">
+          <div id="note-mode-switch" class="note-mode-switch" role="group" aria-label="編輯模式">
+            <button type="button" data-mode="live" class="is-active" title="Markdown 即時預覽（輸入 - 立即變成 ●）">預覽</button>
+            <button type="button" data-mode="source" title="顯示原始 Markdown 語法">原文</button>
+          </div>
+          <button type="button" id="note-chart-toggle" class="note-tool-btn note-chart-toggle" title="顯示或收合右側線圖" aria-pressed="true">📈 線圖</button>
+        </div>
+      </div>
+      <div id="note-editor" class="note-editor"></div>
+      <textarea id="note-fallback" class="note-fallback hidden" spellcheck="false"
+        placeholder="在這裡開始記錄…（即時預覽載入失敗，已切換為 Markdown 純文字模式）"></textarea>
+      <input type="file" id="note-image-input" accept="image/*" class="hidden" />
+    </section>
+
+    <aside id="note-chart-pane" class="note-chart-pane" aria-label="即時線圖">
+      <div class="note-chart-head">
+        <span class="note-chart-title">線圖</span>
+        <div id="note-tf-group" class="note-tf-group">
+          <button type="button" data-tf="5m">5m</button>
+          <button type="button" data-tf="15m">15m</button>
+          <button type="button" data-tf="60m">60m</button>
+          <button type="button" data-tf="1d" class="is-active">日K</button>
+          <button type="button" data-tf="1w">週K</button>
+          <button type="button" data-tf="1mo">月K</button>
+        </div>
+        <div class="note-chart-actions">
+          <button type="button" id="note-chart-sync" class="note-chart-icon" title="同步這個標的的最新資料">↻</button>
+          <button type="button" id="note-chart-close" class="note-chart-icon note-chart-close" title="關閉線圖">✕</button>
+        </div>
+      </div>
+      <div id="note-chart" class="note-chart">
+        <canvas id="note-vap-canvas" class="note-vap-canvas"></canvas>
+        <div id="note-chart-legend" class="note-chart-legend"></div>
+        <div id="note-chart-readout" class="note-chart-readout hidden"></div>
+        <div id="note-chart-status" class="note-chart-status hidden"></div>
+      </div>
+      <div class="note-chart-foot">
+        <span class="note-chart-hint">拖曳平移 · 滾輪或雙指縮放</span>
+      </div>
+    </aside>
   </main>
 
   <footer class="note-footer">
-    <span id="note-hint" class="note-hint">自動儲存 · Ctrl/Cmd+S 立即儲存 · Ctrl/Cmd+B / I / K 粗體、斜體、連結 · 貼上剪貼簿圖片會壓縮後以 Base64 嵌入 · 關閉分頁不影響已儲存內容</span>
+    <span id="note-hint" class="note-hint">自動儲存 · Ctrl/Cmd+S 立即儲存 · 輸入 - 或 1. 即時渲染 · 游標移到語法上可看到原始 Markdown · 貼上圖片會壓縮後嵌入</span>
     <span id="note-stats" class="note-stats"></span>
   </footer>
 
   <div id="note-toast" class="note-toast hidden"></div>
 
-  <script src="https://uicdn.toast.com/editor/3.2.2/toastui-editor-all.min.js"></script>
-  <script src="/static/note.js?v=20261210d"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+  <script type="module" src="/static/note.js?v=20261211d"></script>
 </body>
 </html>

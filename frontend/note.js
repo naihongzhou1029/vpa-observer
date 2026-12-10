@@ -5,6 +5,10 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
+  const VERSION = "20261211d";
+  const CHART_PREF_KEY = "vpa-note-chart";
+  const MODE_PREF_KEY = "vpa-note-mode";
+  const MOBILE_QUERY = "(max-width: 900px)";
 
   const params = new URLSearchParams(window.location.search);
   const symbol = (params.get("symbol") || "").trim().toUpperCase();
@@ -24,15 +28,31 @@
     conflictBanner: document.getElementById("note-conflict"),
     conflictReload: document.getElementById("note-conflict-reload"),
     conflictOverwrite: document.getElementById("note-conflict-overwrite"),
-    editorWrap: document.getElementById("note-editor-wrap"),
-    toastEditor: document.getElementById("toast-editor"),
+    workspace: document.getElementById("note-workspace"),
+    toolbar: document.getElementById("note-toolbar"),
+    toolbarButtons: document.getElementById("note-toolbar-buttons"),
+    modeSwitch: document.getElementById("note-mode-switch"),
+    chartToggle: document.getElementById("note-chart-toggle"),
+    editorHost: document.getElementById("note-editor"),
     fallback: document.getElementById("note-fallback"),
+    imageInput: document.getElementById("note-image-input"),
     hint: document.getElementById("note-hint"),
     stats: document.getElementById("note-stats"),
     toast: document.getElementById("note-toast"),
+    chartPane: document.getElementById("note-chart-pane"),
+    chartTogglePane: document.getElementById("note-chart-close"),
+    chartEl: document.getElementById("note-chart"),
+    chartLegend: document.getElementById("note-chart-legend"),
+    chartReadout: document.getElementById("note-chart-readout"),
+    chartStatus: document.getElementById("note-chart-status"),
+    chartSync: document.getElementById("note-chart-sync"),
+    tfGroup: document.getElementById("note-tf-group"),
   };
 
-  let editor = null;
+  let editorApi = null;
+  let chartApi = null;
+  let chartInterval = "1d";
+  let chartLoading = false;
   let usingFallback = false;
   let data = null;
   let revision = "";
@@ -48,6 +68,7 @@
   let statsTimer = null;
   let toastTimer = null;
   let notesChannel = null;
+  let chartResizeTimer = null;
 
   const saveUrl = `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(
     date
@@ -82,9 +103,11 @@
   }
 
   function editorUrlFor(targetDate) {
+    const name = (data && data.name) || el.name.textContent || "";
+    const namePart = name ? `&name=${encodeURIComponent(name)}` : "";
     return `/note?symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(
       targetDate
-    )}&market=${encodeURIComponent(market)}`;
+    )}&market=${encodeURIComponent(market)}${namePart}`;
   }
 
   function formatBytes(bytes) {
@@ -109,7 +132,8 @@
   function showFatal(message) {
     el.errorBanner.textContent = message;
     el.errorBanner.classList.remove("hidden");
-    el.editorWrap.classList.add("note-editor-disabled");
+    el.editorHost.classList.add("hidden");
+    el.fallback.classList.add("hidden");
     el.fallback.disabled = true;
     setStatus("error", "無法開啟");
   }
@@ -147,13 +171,14 @@
 
   function getContent() {
     if (usingFallback) return el.fallback.value;
-    if (editor) return editor.getMarkdown();
+    if (editorApi) return editorApi.getValue();
     return "";
   }
 
   function updateHeader() {
     el.symbol.textContent = symbol;
-    const displayName = (data && data.name) || nameParam || "";
+    const displayName =
+      (data && data.name) || nameParam || el.name.textContent || "";
     el.name.textContent = displayName;
     el.name.title = displayName;
     el.dateBadge.textContent = formatDateLabel(date);
@@ -346,18 +371,22 @@
     }
   }
 
+  function setEditorValue(text) {
+    loadingContent = true;
+    if (usingFallback) {
+      el.fallback.value = text || "";
+    } else if (editorApi) {
+      editorApi.setValue(text || "");
+    }
+    window.setTimeout(() => {
+      loadingContent = false;
+    }, 80);
+  }
+
   async function reloadLatestSection() {
     try {
       const fresh = await apiFetch(saveUrl);
-      loadingContent = true;
-      if (usingFallback) {
-        el.fallback.value = fresh.content || "";
-      } else if (editor) {
-        editor.setMarkdown(fresh.content || "", false);
-      }
-      window.setTimeout(() => {
-        loadingContent = false;
-      }, 80);
+      setEditorValue(fresh.content || "");
       lastSaved = fresh.content || "";
       revision = fresh.revision || "";
       data = Object.assign({}, data, fresh);
@@ -375,11 +404,10 @@
   }
 
   function insertIntoFallback(text) {
-    const start = el.fallback.selectionStart ?? el.fallback.value.length;
-    const end = el.fallback.selectionEnd ?? start;
+    const pos = el.fallback.selectionEnd ?? el.fallback.value.length;
     el.fallback.value =
-      el.fallback.value.slice(0, start) + text + el.fallback.value.slice(end);
-    const caret = start + text.length;
+      el.fallback.value.slice(0, pos) + text + el.fallback.value.slice(pos);
+    const caret = pos + text.length;
     el.fallback.selectionStart = caret;
     el.fallback.selectionEnd = caret;
     el.fallback.dispatchEvent(new Event("input", { bubbles: true }));
@@ -431,33 +459,29 @@
     return encoded;
   }
 
-  async function handleImageBlob(blob, callback) {
+  async function insertImageBlob(blob, label = "貼圖") {
     if (!blob) return;
     setStatus("saving", "圖片壓縮中…");
-    let dataUrl = "";
     try {
-      dataUrl = await compressImageBlob(blob);
-      callback(dataUrl, blob.name || "貼圖");
-      showToast("圖片已壓縮並以 Base64 嵌入");
+      const dataUrl = await compressImageBlob(blob);
+      const alt = String(label || "貼圖").replace(/[\[\]\n]/g, " ").trim() || "貼圖";
+      const md = `![${alt}](${dataUrl})`;
+      if (usingFallback) insertIntoFallback(`\n\n${md}\n\n`);
+      else if (editorApi) editorApi.insert(md);
+      showToast("圖片已壓縮並嵌入筆記");
     } catch (err) {
-      try {
-        dataUrl = await blobToDataUrl(blob);
-        callback(dataUrl, blob.name || "貼圖");
-        showToast("圖片已以 Base64 嵌入（未壓縮）");
-      } catch (readErr) {
-        showToast(`圖片處理失敗：${err.message}`);
-      }
+      showToast(`圖片處理失敗：${err.message}`);
     } finally {
-      if (!saving && !dirty) {
-        setStatus("saved", "已載入");
-      }
+      if (!saving && !dirty) setStatus("saved", "已載入");
     }
   }
 
-  function initFallback() {
+  function initFallback(reason = "") {
     usingFallback = true;
-    el.toastEditor.classList.add("hidden");
+    editorApi = null;
+    el.editorHost.classList.add("hidden");
     el.fallback.classList.remove("hidden");
+    el.toolbar.classList.add("is-disabled");
     el.fallback.value = lastSaved;
     el.fallback.addEventListener("input", markDirty);
 
@@ -468,14 +492,7 @@
         if (!item.type || !item.type.startsWith("image/")) continue;
         event.preventDefault();
         const blob = item.getAsFile();
-        if (!blob) continue;
-        try {
-          const dataUrl = await compressImageBlob(blob);
-          insertIntoFallback(`\n![貼圖](${dataUrl})\n`);
-          showToast("圖片已壓縮並以 Base64 嵌入");
-        } catch (err) {
-          showToast(`圖片處理失敗：${err.message}`);
-        }
+        if (blob) await insertImageBlob(blob);
         return;
       }
     });
@@ -489,82 +506,270 @@
       );
       if (!image) return;
       event.preventDefault();
-      try {
-        const dataUrl = await compressImageBlob(image);
-        insertIntoFallback(`\n![貼圖](${dataUrl})\n`);
-        showToast("圖片已壓縮並以 Base64 嵌入");
-      } catch (err) {
-        showToast(`圖片處理失敗：${err.message}`);
-      }
+      await insertImageBlob(image, image.name);
     });
 
-    showToast("富文本編輯器載入失敗，已切換為 Markdown 純文字模式");
+    showToast(
+      reason
+        ? `即時預覽載入失敗，已切換為 Markdown 純文字模式（${reason}）`
+        : "即時預覽載入失敗，已切換為 Markdown 純文字模式"
+    );
   }
 
-  function initEditor() {
-    const toastui = window.toastui;
-    if (!toastui || typeof toastui.Editor !== "function") {
-      initFallback();
-      return;
-    }
-
-    const compact = window.innerWidth <= 720;
-    const toolbarItems = compact
-      ? [
-          ["heading", "bold", "italic"],
-          ["ul", "ol"],
-          ["image"],
-        ]
-      : [
-          ["heading", "bold", "italic", "strike"],
-          ["hr", "quote"],
-          ["ul", "ol", "task", "indent", "outdent"],
-          ["table", "image", "link"],
-          ["code", "codeblock"],
-        ];
-
-    const availableHeight = Math.max(320, el.editorWrap.clientHeight || 320);
-    editor = new toastui.Editor({
-      el: el.toastEditor,
-      height: `${availableHeight}px`,
-      initialEditType: "wysiwyg",
-      previewStyle: "vertical",
-      initialValue: lastSaved,
-      usageStatistics: false,
-      theme: "dark",
-      autofocus: false,
-      hideModeSwitch: false,
-      toolbarItems,
-      hooks: {
-        addImageBlobHook: (blob, callback) => {
-          handleImageBlob(blob, callback);
-        },
-      },
-    });
-
-    if (typeof ResizeObserver === "function") {
-      const editorResize = new ResizeObserver(() => {
-        if (!editor) return;
-        const height = Math.max(320, el.editorWrap.clientHeight || 320);
-        try {
-          editor.setHeight(`${height}px`);
-        } catch (_) {}
+  async function initEditor() {
+    try {
+      const mod = await import(`/static/note-editor.js?v=${VERSION}`);
+      editorApi = mod.createNoteEditor({
+        parent: el.editorHost,
+        value: lastSaved,
+        onChange: () => markDirty(),
       });
-      editorResize.observe(el.editorWrap);
-    }
+      usingFallback = false;
+      el.editorHost.classList.remove("hidden");
+      el.fallback.classList.add("hidden");
+      el.toolbar.classList.remove("is-disabled");
 
-    editor.on("change", () => {
-      if (loadingContent) return;
-      markDirty();
-    });
+      // Paste / drop images anywhere in the editor. Capture phase so the
+      // editor's own paste handler never inserts the clipboard HTML as well.
+      el.editorHost.addEventListener(
+        "paste",
+        async (event) => {
+          const items = event.clipboardData && event.clipboardData.items;
+          if (!items) return;
+          for (const item of items) {
+            if (!item.type || !item.type.startsWith("image/")) continue;
+            event.preventDefault();
+            event.stopPropagation();
+            const blob = item.getAsFile();
+            if (blob) await insertImageBlob(blob);
+            return;
+          }
+        },
+        true
+      );
+      el.editorHost.addEventListener(
+        "dragover",
+        (event) => {
+          if (
+            event.dataTransfer &&
+            Array.from(event.dataTransfer.types || []).includes("Files")
+          ) {
+            event.preventDefault();
+          }
+        },
+        true
+      );
+      el.editorHost.addEventListener(
+        "drop",
+        async (event) => {
+          const files = event.dataTransfer && event.dataTransfer.files;
+          if (!files || !files.length) return;
+          const image = Array.from(files).find((file) =>
+            file.type.startsWith("image/")
+          );
+          if (!image) return;
+          event.preventDefault();
+          event.stopPropagation();
+          await insertImageBlob(image, image.name);
+        },
+        true
+      );
 
-    if (!lastSaved.trim() && !window.matchMedia("(pointer: coarse)").matches) {
+      const storedMode = readPref(MODE_PREF_KEY);
+      setEditorMode(storedMode === "source" ? "source" : "live", false, false);
+
+      // Keep the caret at the end without scrolling the reader to the bottom.
       window.setTimeout(() => {
         try {
-          editor.moveCursorToEnd(true);
+          editorApi.moveToEnd(false);
         } catch (_) {}
-      }, 80);
+      }, 60);
+      return true;
+    } catch (err) {
+      initFallback(err && err.message ? err.message : "");
+      return false;
     }
+  }
+
+  function readPref(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writePref(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (_) {}
+  }
+
+  function setEditorMode(mode, persist = true, focusEditor = true) {
+    const next = mode === "source" ? "source" : "live";
+    if (editorApi) editorApi.setMode(next, focusEditor);
+    el.editorHost.classList.toggle("is-source", next === "source");
+    el.modeSwitch.querySelectorAll("button").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.mode === next);
+    });
+    if (persist) writePref(MODE_PREF_KEY, next);
+  }
+
+  function isMobileLayout() {
+    return window.matchMedia(MOBILE_QUERY).matches;
+  }
+
+  function openChartOverlay() {
+    el.workspace.classList.remove("chart-collapsed");
+    el.chartPane.classList.add("open");
+    document.body.classList.add("note-chart-open");
+    el.chartToggle.setAttribute("aria-pressed", "true");
+    scheduleChartResize(260);
+  }
+
+  function closeChartOverlay() {
+    el.chartPane.classList.remove("open");
+    document.body.classList.remove("note-chart-open");
+    el.chartToggle.setAttribute("aria-pressed", "false");
+    scheduleChartResize(60);
+  }
+
+  function setChartCollapsed(collapsed, persist = true) {
+    el.workspace.classList.toggle("chart-collapsed", collapsed);
+    el.chartToggle.classList.toggle("is-off", collapsed);
+    el.chartToggle.setAttribute("aria-pressed", collapsed ? "false" : "true");
+    if (persist) writePref(CHART_PREF_KEY, collapsed ? "0" : "1");
+    scheduleChartResize(80);
+  }
+
+  function toggleChart() {
+    if (isMobileLayout()) {
+      if (el.chartPane.classList.contains("open")) closeChartOverlay();
+      else openChartOverlay();
+      return;
+    }
+    setChartCollapsed(!el.workspace.classList.contains("chart-collapsed"));
+  }
+
+  function scheduleChartResize(delay = 100) {
+    clearTimeout(chartResizeTimer);
+    chartResizeTimer = setTimeout(() => {
+      if (chartApi) chartApi.resize();
+    }, delay);
+  }
+
+  async function loadChartData(interval = chartInterval) {
+    if (!chartApi || chartLoading) return;
+    chartLoading = true;
+    try {
+      const ok = await chartApi.load(symbol, interval, date);
+      const chartState = chartApi.getState();
+      if (!ok || !Array.isArray(chartState.bars) || !chartState.bars.length) {
+        el.chartStatus.classList.remove("hidden");
+        el.chartStatus.textContent = "此標的目前沒有線圖資料。";
+      }
+      if ((!data || !data.name) && chartState.name && !el.name.textContent) {
+        el.name.textContent = chartState.name;
+        el.name.title = chartState.name;
+      }
+    } catch (err) {
+      el.chartStatus.classList.remove("hidden");
+      el.chartStatus.textContent = `線圖載入失敗：${err.message}`;
+    } finally {
+      chartLoading = false;
+    }
+  }
+
+  async function initChart() {
+    if (!window.LightweightCharts) {
+      el.chartStatus.classList.remove("hidden");
+      el.chartStatus.textContent = "線圖元件載入失敗，仍可正常編輯筆記。";
+      return;
+    }
+    try {
+      const mod = await import(`/static/note-chart.js?v=${VERSION}`);
+      chartApi = mod.createNoteChart({
+        container: el.chartEl,
+        vapCanvas: document.getElementById("note-vap-canvas"),
+        legendEl: el.chartLegend,
+        readoutEl: el.chartReadout,
+        statusEl: el.chartStatus,
+      });
+      const collapsed = readPref(CHART_PREF_KEY) === "0";
+      setChartCollapsed(collapsed && !isMobileLayout(), false);
+      if (isMobileLayout()) {
+        el.chartToggle.setAttribute("aria-pressed", "false");
+      }
+      await loadChartData(chartInterval);
+    } catch (err) {
+      el.chartStatus.classList.remove("hidden");
+      el.chartStatus.textContent = `線圖載入失敗：${err.message}`;
+    }
+  }
+
+  async function syncChart() {
+    if (!chartApi || chartLoading) return;
+    el.chartSync.classList.add("is-spinning");
+    el.chartStatus.classList.remove("hidden");
+    el.chartStatus.textContent = `同步 ${symbol} 最新資料…`;
+    try {
+      await apiFetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol, full: false }),
+      });
+      chartLoading = false;
+      await loadChartData(chartInterval);
+      showToast("線圖資料已同步");
+    } catch (err) {
+      showToast(`同步失敗：${err.message}`);
+    } finally {
+      el.chartSync.classList.remove("is-spinning");
+    }
+  }
+
+  function setupChartControls() {
+    el.chartToggle.addEventListener("click", toggleChart);
+    el.chartTogglePane.addEventListener("click", closeChartOverlay);
+    el.tfGroup.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-tf]");
+      if (!btn) return;
+      const tf = btn.dataset.tf;
+      if (!tf || tf === chartInterval) return;
+      chartInterval = tf;
+      el.tfGroup.querySelectorAll("button").forEach((item) => {
+        item.classList.toggle("is-active", item === btn);
+      });
+      loadChartData(tf);
+    });
+    el.chartSync.addEventListener("click", syncChart);
+  }
+
+  function setupToolbar() {
+    el.toolbarButtons.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-cmd]");
+      if (!btn || !editorApi) return;
+      const cmd = btn.dataset.cmd;
+      if (cmd === "bold") editorApi.wrap("**", "**", "粗體");
+      else if (cmd === "italic") editorApi.wrap("*", "*", "斜體");
+      else if (cmd === "strike") editorApi.wrap("~~", "~~", "刪除線");
+      else if (cmd === "code") editorApi.wrap("`", "`", "程式碼");
+      else if (cmd === "link") editorApi.link();
+      else if (cmd === "image") el.imageInput.click();
+      else editorApi.block(cmd);
+    });
+
+    el.modeSwitch.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-mode]");
+      if (!btn) return;
+      setEditorMode(btn.dataset.mode, true, false);
+    });
+
+    el.imageInput.addEventListener("change", async () => {
+      const file = el.imageInput.files && el.imageInput.files[0];
+      el.imageInput.value = "";
+      if (file) await insertImageBlob(file, file.name);
+    });
   }
 
   function setupShortcuts() {
@@ -623,6 +828,33 @@
     window.addEventListener("online", () => {
       if (dirty && !conflict && !saving) saveNow("online");
     });
+
+    window.addEventListener("resize", () => {
+      clearTimeout(chartResizeTimer);
+      chartResizeTimer = setTimeout(() => {
+        if (!isMobileLayout() && el.chartPane.classList.contains("open")) {
+          closeChartOverlay();
+        }
+        scheduleChartResize(120);
+      }, 160);
+    });
+
+    if (typeof window.matchMedia === "function") {
+      const mq = window.matchMedia(MOBILE_QUERY);
+      const onChange = () => {
+        if (!isMobileLayout()) {
+          closeChartOverlay();
+          setChartCollapsed(readPref(CHART_PREF_KEY) === "0", false);
+        } else {
+          el.workspace.classList.remove("chart-collapsed");
+          el.chartPane.classList.remove("open");
+          document.body.classList.remove("note-chart-open");
+        }
+        scheduleChartResize(200);
+      };
+      if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
+      else if (typeof mq.addListener === "function") mq.addListener(onChange);
+    }
   }
 
   function setupBroadcast() {
@@ -647,6 +879,10 @@
     el.name.textContent = nameParam;
     el.dateBadge.textContent = formatDateLabel(date);
 
+    setupChartControls();
+    setupToolbar();
+    initChart();
+
     setStatus("saving", "載入中…");
     try {
       data = await apiFetch(saveUrl);
@@ -659,7 +895,7 @@
     revision = data.revision || "";
     updateHeader();
     updateDateSelect(data.notes || []);
-    initEditor();
+    await initEditor();
     updateStatsNow();
     loaded = true;
     setStatus(
