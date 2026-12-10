@@ -8,8 +8,8 @@
 
 ## 本機部署：兩種時機
 
-- 正式釋出：使用者建立新的 git tag 或發 GitHub Release 後，除了部署 NAS，也同步部署本地：`./devops.sh redeploy`，更新 macOS 的 `VPA-Observer.app` 捷徑，並用系統預設瀏覽器開 `http://127.0.0.1:8050` 新分頁。
-- 使用者當次明說「也部署到本地」或「部署本機」時，同樣執行上述本機流程。
+- 正式釋出：使用者建立新的 git tag 或發 GitHub Release 後，部署 NAS 為準；本機同步部署與更新 macOS 的 `VPA-Observer.app` 捷徑時，用 `./devops.sh redeploy --no-open`，預設不開啟 `http://127.0.0.1:8050` 新分頁。
+- 使用者當次明說「也部署到本地」或「部署本機」時，同樣執行 `./devops.sh redeploy --no-open`；只有當次明確要求開啟本地頁面時，才用 `./devops.sh redeploy`。
 - 其餘日常改動只部署 NAS，不動本機。
 - 本機 `./devops.sh restart` 平時只作為語法檢查與快速冒煙測試；行動版面與手機端效果一律以 NAS 版本為準。
 

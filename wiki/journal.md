@@ -2,6 +2,13 @@
 
 # 2026/12/10
 
+## 釋出慣例：不再自動開啟本機頁面
+
+- 起因：`v1.3.0` 釋出時依原慣例同步部署本機並自動開啟 `http://127.0.0.1:8050`；使用者表示專案已以 NAS 為主，釋出時不需要自動開本機頁面，除非當次特別要求。
+- 決議：釋出仍以 NAS 為準；本機要同步時改用 `./devops.sh redeploy --no-open`，保留服務重啟與 `/Applications/VPA-Observer.app` 捷徑更新，但不開瀏覽器。只有使用者明確說要看本機頁面時，才用 `./devops.sh redeploy`。
+- `devops.sh` 新增 `--no-open` 參數，可和 `--no-shortcut` 並用；桌面捷徑本身的啟動腳本仍維持 `redeploy --no-shortcut`，點擊捷徑時照常開頁面。
+- 已寫入專案 `AGENTS.md` 的「本機部署：兩種時機」。
+
 ## 投資筆記大改版：CodeMirror 行內預覽與右側線圖
 
 - 起點：原本筆記頁用 Toast UI 提供 WYSIWYG／Markdown 雙模式，Markdown 模式是純文字加右側預覽，字級 15px。這次提出三件事：Markdown 編輯字體放大 50%、右側改放可操作的線圖並用 ⬅ 把目前視圖貼進筆記、Markdown 輸入 `- xxx` 要即時變成 `● xxx`。

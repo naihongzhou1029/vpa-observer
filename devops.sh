@@ -27,7 +27,8 @@ VPA-Observer DevOps 控制中心
   ./devops.sh start [--daemon]    啟動後端服務 (預設前景；加上 --daemon 背景常駐)
   ./devops.sh stop                停止背景服務
   ./devops.sh restart             重啟背景服務
-  ./devops.sh redeploy            重新部署：重啟背景後端服務、更新系統應用程式捷徑並以預設瀏覽器開啟前端頁面
+  ./devops.sh redeploy [--no-shortcut] [--no-open]
+                                  重新部署：重啟背景後端服務、更新系統應用程式捷徑；預設開啟前端頁面，--no-open 可只部署不開瀏覽器
   ./devops.sh status              查看服務運行狀態與資料庫摘要
   ./devops.sh logs                追蹤背景服務日誌
   ./devops.sh sync [SYMBOL]       同步全部觀察清單或指定標的的所有週期資料
@@ -247,11 +248,28 @@ EOF
 }
 
 cmd_redeploy() {
-  if [[ "${1:-}" != "--no-shortcut" ]]; then
+  local install_shortcut="true"
+  local should_open="true"
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --no-shortcut) install_shortcut="false" ;;
+      --no-open) should_open="false" ;;
+      *)
+        echo "未知參數: ${arg}" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if [[ "${install_shortcut}" == "true" ]]; then
     install_app_shortcut
   fi
   cmd_restart
-  open_browser
+  if [[ "${should_open}" == "true" ]]; then
+    open_browser
+  else
+    echo "未開啟瀏覽器（--no-open）-> http://${HOST}:${PORT}"
+  fi
 }
 
 cmd_status() {
