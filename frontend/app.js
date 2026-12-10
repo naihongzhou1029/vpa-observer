@@ -346,6 +346,12 @@
     const baseVol = getBarBaseVolume(bar);
 
     lgTime.textContent = formatTimestamp(bar.time, state.interval, state.market);
+    const trRatio =
+      bar.tr_ratio != null
+        ? bar.tr_ratio
+        : bar.spread_ratio != null
+        ? bar.spread_ratio
+        : 1;
     lgOhlc.innerHTML = `
       <span>開 <b>${formatPrice(bar.open)}</b></span>
       <span>高 <b>${formatPrice(bar.high)}</b></span>
@@ -354,7 +360,7 @@
       <span style="color:${chgColor}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>
       <span>量 <b>${formatVolume(bar.volume)}</b> <small style="color:#9ca3af">(20MA ${baseVol != null ? formatVolume(baseVol) : "--"})</small></span>
       <span>量比 <b>${bar.vol_ratio.toFixed(2)}x</b></span>
-      <span>幅比 <b>${bar.spread_ratio.toFixed(2)}x</b></span>
+      <span>幅比(TR) <b>${Number(trRatio).toFixed(2)}x</b></span>
     `;
 
     const gradeText = GRADE_LABELS[bar.volume_grade] || bar.volume_grade;

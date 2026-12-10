@@ -610,6 +610,13 @@ button, input, select {
   white-space: nowrap;
 }
 
+.legend-note {
+  margin-top: 7px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 .swatch {
   display: inline-block;
   width: 11px;

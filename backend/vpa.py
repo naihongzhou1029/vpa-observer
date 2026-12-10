@@ -25,14 +25,14 @@ def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
     Returns: (signal_code, signal_label, signal_desc, marker_position, marker_shape)
     """
     vol_ratio = float(row["vol_ratio"])
-    spread_ratio = float(row["spread_ratio"])
+    tr_ratio = float(row["tr_ratio"])
     close_pos = float(row["close_pos"])
     upper_wick_ratio = float(row["upper_wick_ratio"])
     lower_wick_ratio = float(row["lower_wick_ratio"])
     is_bull = bool(row["close"] >= row["open"])
 
-    # 1. Climax volume + wide spread
-    if vol_ratio >= 1.8 and spread_ratio >= 1.5:
+    # 1. Climax volume + wide true range
+    if vol_ratio >= 1.8 and tr_ratio >= 1.5:
         if is_bull and close_pos >= 0.7:
             return (
                 "climax_bull",
@@ -50,8 +50,8 @@ def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
                 "arrowDown",
             )
 
-    # 2. Effort vs Result anomaly (high volume, narrow spread)
-    if vol_ratio >= 1.6 and spread_ratio <= 0.65:
+    # 2. Effort vs Result anomaly (high volume, narrow true range)
+    if vol_ratio >= 1.6 and tr_ratio <= 0.65:
         pos = "aboveBar" if is_bull else "belowBar"
         shape = "arrowDown" if pos == "aboveBar" else "arrowUp"
         return (
@@ -82,7 +82,7 @@ def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
             )
 
     # 4. Low-volume tests (No Supply / No Demand)
-    if vol_ratio <= 0.65 and spread_ratio <= 0.75:
+    if vol_ratio <= 0.65 and tr_ratio <= 0.75:
         if lower_wick_ratio >= 0.40 and is_bull:
             return (
                 "low_vol_test_supply",
@@ -91,7 +91,7 @@ def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
                 "belowBar",
                 "arrowUp",
             )
-        if is_bull and spread_ratio <= 0.60 and close_pos >= 0.60:
+        if is_bull and tr_ratio <= 0.60 and close_pos >= 0.60:
             return (
                 "no_demand",
                 "無量上攻",
@@ -119,11 +119,20 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
     df = pd.DataFrame(bars)
     df["spread"] = (df["high"] - df["low"]).clip(lower=0.0)
     df["body"] = (df["close"] - df["open"]).abs()
+    prev_close = df["close"].shift(1)
+    # True Range includes gaps: max(intraday high-low, |high-prev close|, |low-prev close|)
+    df["true_range"] = np.maximum(
+        df["spread"],
+        np.maximum(
+            (df["high"] - prev_close).abs().fillna(0.0),
+            (df["low"] - prev_close).abs().fillna(0.0),
+        ),
+    )
     df["vol_ma20"] = df["volume"].rolling(window=20, min_periods=1).mean()
-    df["spread_ma20"] = df["spread"].rolling(window=20, min_periods=1).mean()
+    df["tr_ma20"] = df["true_range"].rolling(window=20, min_periods=1).mean()
 
     df["vol_ratio"] = np.where(df["vol_ma20"] > 0, df["volume"] / df["vol_ma20"], 1.0)
-    df["spread_ratio"] = np.where(df["spread_ma20"] > 0, df["spread"] / df["spread_ma20"], 1.0)
+    df["tr_ratio"] = np.where(df["tr_ma20"] > 0, df["true_range"] / df["tr_ma20"], 1.0)
 
     upper_wick = df["high"] - df[["open", "close"]].max(axis=1)
     lower_wick = df[["open", "close"]].min(axis=1) - df["low"]
@@ -138,7 +147,9 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
 
     for idx, row in df.iterrows():
         vol_ratio = round(float(row["vol_ratio"]), 2)
-        spread_ratio = round(float(row["spread_ratio"]), 2)
+        true_range = round(float(row["true_range"]), 4)
+        tr_ma20 = round(float(row["tr_ma20"]), 4)
+        tr_ratio = round(float(row["tr_ratio"]), 2)
         grade = _classify_volume_grade(vol_ratio)
         # Skip signal detection on the very first 3 warmup bars
         if idx >= 3 and row["volume"] > 0:
@@ -157,7 +168,9 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
                 "volume": float(row["volume"]),
                 "vol_ma20": round(float(row["vol_ma20"]), 2),
                 "vol_ratio": vol_ratio,
-                "spread_ratio": spread_ratio,
+                "true_range": true_range,
+                "tr_ma20": tr_ma20,
+                "tr_ratio": tr_ratio,
                 "volume_grade": grade,
                 "signal": sig_code,
                 "signal_label": sig_label,
