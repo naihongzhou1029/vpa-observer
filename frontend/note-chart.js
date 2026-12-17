@@ -99,6 +99,8 @@ const PALETTE = {
   down: "#22c55e",
   upVap: "rgba(239, 68, 68, 0.46)",
   downVap: "rgba(34, 197, 94, 0.42)",
+  upVapStrong: "rgba(239, 68, 68, 0.92)",
+  downVapStrong: "rgba(34, 197, 94, 0.88)",
 };
 
 function computeVisibleVap(visibleBars, numBins) {
@@ -211,6 +213,10 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     focusBar: null,
     loading: false,
     seq: 0,
+    selectedBarTime: null,
+    selectedVap: null,
+    selectedVapLoading: false,
+    selectedVapSeq: 0,
   };
 
   const chart = window.LightweightCharts.createChart(container, {
@@ -278,6 +284,416 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     vapRaf = requestAnimationFrame(drawVap);
   }
 
+  // ---------------- 單根 K 棒分價量：高亮、快取與查詢 ----------------
+  let lastCrosshairPoint = null;
+  let crosshairHorzHidden = false;
+
+  function setCrosshairHorzHidden(hidden) {
+    if (crosshairHorzHidden === hidden) return;
+    crosshairHorzHidden = hidden;
+    chart.applyOptions({
+      crosshair: {
+        horzLine: {
+          visible: !hidden,
+          labelVisible: !hidden,
+        },
+      },
+    });
+  }
+
+  function buildLocalBarVap(bar) {
+    const local = computeVisibleVap([bar], compactVapBins());
+    if (!local) return null;
+    return {
+      ...local,
+      source: "ohlc",
+      time: bar.time,
+      interval: state.interval,
+    };
+  }
+
+  function clearBarSelection(redraw = true) {
+    const hadSelection = state.selectedBarTime != null;
+    state.selectedBarTime = null;
+    state.selectedVap = null;
+    state.selectedVapLoading = false;
+    state.selectedVapSeq += 1;
+    setCrosshairHorzHidden(false);
+    if (hadSelection) updateLegend(legendDefaultBar());
+    if (redraw) scheduleVap();
+  }
+
+  async function requestSelectedBarVap(bar) {
+    const seq = ++state.selectedVapSeq;
+    state.selectedVap = null;
+    state.selectedVapLoading = true;
+    scheduleVap();
+    const url = `/api/vap/bar?symbol=${encodeURIComponent(
+      state.symbol
+    )}&interval=${encodeURIComponent(state.interval)}&time=${bar.time}&bins=${compactVapBins()}`;
+    try {
+      const resp = await fetch(url, { cache: "no-store" });
+      if (!resp.ok) throw new Error(resp.statusText || `HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (seq !== state.selectedVapSeq || state.selectedBarTime !== bar.time) return;
+      state.selectedVap = data;
+      state.selectedVapLoading = false;
+      scheduleVap();
+    } catch (_) {
+      if (seq !== state.selectedVapSeq || state.selectedBarTime !== bar.time) return;
+      const local = buildLocalBarVap(bar);
+      if (!local) {
+        state.selectedBarTime = null;
+        state.selectedVap = null;
+        state.selectedVapLoading = false;
+        setCrosshairHorzHidden(false);
+        updateLegend(legendDefaultBar());
+        scheduleVap();
+        return;
+      }
+      state.selectedVap = local;
+      state.selectedVapLoading = false;
+      scheduleVap();
+    }
+  }
+
+  function toggleBarVapAt(idx) {
+    if (idx == null) {
+      if (state.selectedBarTime != null) clearBarSelection(true);
+      return;
+    }
+    const bar = state.bars[idx];
+    if (!bar) return;
+    if (state.selectedBarTime === bar.time) {
+      clearBarSelection(true);
+      return;
+    }
+    state.selectedBarTime = bar.time;
+    updateLegend(bar);
+    requestSelectedBarVap(bar);
+  }
+
+  function barIndexAtPoint(clientX, clientY) {
+    if (!state.bars.length || state.loading) return null;
+    const rect = container.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    if (x < 0 || y < 0 || x > container.clientWidth || y > container.clientHeight) {
+      return null;
+    }
+    const priceScaleWidth = chart.priceScale("right").width() || 0;
+    const timeScaleApi = chart.timeScale();
+    const timeScaleHeight =
+      typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+    if (x > container.clientWidth - priceScaleWidth) return null;
+    if (timeScaleHeight && y > container.clientHeight - timeScaleHeight) return null;
+
+    const logical = timeScaleApi.coordinateToLogical(x);
+    if (logical == null || !Number.isFinite(logical)) return null;
+    const idx = Math.round(logical);
+    if (idx < 0 || idx >= state.bars.length) return null;
+    return idx;
+  }
+
+  function computeSelectedVapSnap(selBar, selVap, enabled, plotBottom, pad = 0) {
+    if (!enabled || !lastCrosshairPoint) return null;
+    const yHigh = candleSeries.priceToCoordinate(selBar.high);
+    const yLow = candleSeries.priceToCoordinate(selBar.low);
+    if (yHigh == null || yLow == null) return null;
+    const topY = Math.min(yHigh, yLow) - pad;
+    const bottomY = Math.max(yHigh, yLow) + pad;
+    const pointerY = lastCrosshairPoint.y;
+    if (pointerY < topY || pointerY > bottomY) return null;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    let bestY = null;
+    for (let i = 0; i < selVap.bins.length; i += 1) {
+      const bin = selVap.bins[i];
+      const yMid = candleSeries.priceToCoordinate(bin.mid);
+      if (yMid == null || yMid < 0 || yMid > plotBottom) continue;
+      const dist = Math.abs(yMid - pointerY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+        bestY = yMid;
+      }
+    }
+    if (bestIdx < 0 || bestY == null) return null;
+    return { idx: bestIdx, bin: selVap.bins[bestIdx], y: bestY };
+  }
+
+  function drawPriceAxisLabel(ctx, { plotRight, width, y, price, height, fontSize }) {
+    const axisW = Math.max(0, width - plotRight);
+    if (axisW <= 0) return;
+    const labelH = Math.round(fontSize * 1.8);
+    const maxY = Math.max(0, height - labelH);
+    const labelY = Math.max(0, Math.min(maxY, Math.round(y - labelH / 2)));
+    const r = 2;
+    ctx.save();
+    ctx.fillStyle = "#1f2937";
+    ctx.beginPath();
+    ctx.moveTo(plotRight + r, labelY);
+    ctx.lineTo(width, labelY);
+    ctx.lineTo(width, labelY + labelH);
+    ctx.lineTo(plotRight + r, labelY + labelH);
+    ctx.quadraticCurveTo(plotRight, labelY + labelH, plotRight, labelY + labelH - r);
+    ctx.lineTo(plotRight, labelY + r);
+    ctx.quadraticCurveTo(plotRight, labelY, plotRight + r, labelY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = `400 ${Math.max(11, fontSize)}px -apple-system, "Trebuchet MS", Roboto, Ubuntu, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(formatPrice(price), plotRight + axisW / 2, labelY + labelH / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawSelectedBarVap(ctx, opts) {
+    const { width, height, plotRight, priceScaleWidth, compact, maxBarWidth, palette, selBar } = opts;
+    const timeScaleApi = chart.timeScale();
+    const timeScaleHeight =
+      typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+    const plotBottom = timeScaleHeight > 0 ? height - timeScaleHeight : height;
+
+    // 1) 壓一層半透明黑色遮罩（座標軸維持明亮可讀）
+    ctx.save();
+    ctx.fillStyle = "rgba(2, 6, 14, 0.64)";
+    ctx.fillRect(0, 0, plotRight, plotBottom);
+    ctx.restore();
+
+    // 2) 把選取的 K 棒重畫在遮罩之上
+    const selX = timeScaleApi.timeToCoordinate(selBar.time);
+    const barSpacing = timeScaleApi.options().barSpacing || 6;
+    if (selX != null) {
+      const halfBand = Math.max(2, barSpacing * 0.5);
+      ctx.fillStyle = "rgba(56, 189, 248, 0.10)";
+      ctx.fillRect(selX - halfBand, 0, halfBand * 2, plotBottom);
+
+      const yHigh = candleSeries.priceToCoordinate(selBar.high);
+      const yLow = candleSeries.priceToCoordinate(selBar.low);
+      const yOpen = candleSeries.priceToCoordinate(selBar.open);
+      const yClose = candleSeries.priceToCoordinate(selBar.close);
+      if (yHigh != null && yLow != null && yOpen != null && yClose != null) {
+        const isUp = selBar.close >= selBar.open;
+        const color = isUp ? palette.up : palette.down;
+        let bodyW = Math.floor(barSpacing * 0.8);
+        if (bodyW > 1 && bodyW % 2 === 0) bodyW -= 1;
+        bodyW = Math.max(1, bodyW);
+        const xCenter = Math.round(selX) + 0.5;
+        const top = Math.min(yOpen, yClose);
+        const bottom = Math.max(yOpen, yClose);
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(xCenter, yHigh);
+        ctx.lineTo(xCenter, yLow);
+        ctx.stroke();
+        ctx.fillRect(
+          Math.round(xCenter - bodyW / 2) - 0.5,
+          top,
+          bodyW,
+          Math.max(1, bottom - top)
+        );
+
+        const framePadX = Math.max(3, barSpacing * 0.5);
+        const frameTop = Math.min(yHigh, yLow) - 4;
+        const frameBottom = Math.max(yHigh, yLow) + 4;
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(
+          Math.round(selX - framePadX) + 0.5,
+          Math.round(frameTop) + 0.5,
+          Math.max(1, Math.round(framePadX * 2)),
+          Math.max(1, Math.round(frameBottom - frameTop))
+        );
+      }
+    }
+
+    // 3) 右側繪製被選取 K 棒自己的分價量表
+    const selVap = state.selectedVap;
+    const hasSelectedProfile = !!(
+      selVap &&
+      Array.isArray(selVap.bins) &&
+      selVap.bins.length &&
+      selVap.maxBinVol > 0
+    );
+    setCrosshairHorzHidden(hasSelectedProfile);
+    const panelPad = compact ? 6 : 8;
+    const snapInfo = computeSelectedVapSnap(
+      selBar,
+      selVap,
+      hasSelectedProfile,
+      plotBottom,
+      panelPad
+    );
+    if (hasSelectedProfile) {
+      const yTopSelected = candleSeries.priceToCoordinate(selBar.high);
+      const yBotSelected = candleSeries.priceToCoordinate(selBar.low);
+      if (yTopSelected != null && yBotSelected != null) {
+        const panelRight = plotRight - 2;
+        const innerRight = panelRight - panelPad;
+        const panelLeft = innerRight - maxBarWidth - panelPad;
+        const rangeTop = Math.min(yTopSelected, yBotSelected);
+        const rangeBottom = Math.max(yTopSelected, yBotSelected);
+        const boxTop = Math.max(0, rangeTop - panelPad);
+        const boxBottom = Math.min(plotBottom, rangeBottom + panelPad);
+        if (boxBottom > boxTop) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(panelLeft, boxTop, panelRight - panelLeft, boxBottom - boxTop);
+          ctx.clip();
+          ctx.fillStyle = "rgba(8, 12, 20, 0.86)";
+          ctx.fillRect(panelLeft, boxTop, panelRight - panelLeft, boxBottom - boxTop);
+
+          for (const bin of selVap.bins) {
+            if (!(bin.totalVol > 0)) continue;
+            const yTop = candleSeries.priceToCoordinate(bin.high);
+            const yBot = candleSeries.priceToCoordinate(bin.low);
+            if (yTop == null || yBot == null) continue;
+            const topPx = Math.min(yTop, yBot);
+            const barH = Math.max(1.2, Math.abs(yBot - yTop) - 1);
+            const totalW = (bin.totalVol / selVap.maxBinVol) * maxBarWidth;
+            const upW = (bin.upVol / bin.totalVol) * totalW;
+            const downW = totalW - upW;
+            ctx.fillStyle = palette.upVapStrong;
+            ctx.fillRect(innerRight - upW, topPx, upW, barH);
+            ctx.fillStyle = palette.downVapStrong;
+            ctx.fillRect(innerRight - totalW, topPx, downW, barH);
+          }
+
+          if (snapInfo) {
+            const hoverTop = candleSeries.priceToCoordinate(snapInfo.bin.high);
+            const hoverBot = candleSeries.priceToCoordinate(snapInfo.bin.low);
+            if (hoverTop != null && hoverBot != null) {
+              const hTop = Math.min(hoverTop, hoverBot);
+              const hH = Math.max(1.5, Math.abs(hoverBot - hoverTop));
+              ctx.fillStyle = "rgba(226, 232, 240, 0.16)";
+              ctx.fillRect(panelLeft, hTop, panelRight - panelLeft, hH);
+              ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(panelLeft, Math.round(hTop) + 0.5);
+              ctx.lineTo(panelRight, Math.round(hTop) + 0.5);
+              ctx.moveTo(panelLeft, Math.round(hTop + hH) + 0.5);
+              ctx.lineTo(panelRight, Math.round(hTop + hH) + 0.5);
+              ctx.stroke();
+            }
+          }
+
+          const yPoc = candleSeries.priceToCoordinate(selVap.pocPrice);
+          if (yPoc != null) {
+            ctx.setLineDash([4, 3]);
+            ctx.strokeStyle = "#f59e0b";
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.moveTo(panelLeft + 1, yPoc);
+            ctx.lineTo(innerRight, yPoc);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.restore();
+
+          ctx.save();
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(
+            Math.round(panelLeft) + 0.5,
+            Math.round(boxTop) + 0.5,
+            Math.max(1, Math.round(panelRight - panelLeft)),
+            Math.max(1, Math.round(boxBottom - boxTop))
+          );
+          ctx.restore();
+        }
+      }
+    }
+
+    // 4) 遮罩之上補回十字線，讓選取後仍可移動查價；水平線吸附到分價量格位
+    if (lastCrosshairPoint) {
+      ctx.save();
+      if (lastCrosshairPoint.x >= 0 && lastCrosshairPoint.x <= plotRight) {
+        const cx = Math.round(lastCrosshairPoint.x) + 0.5;
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.4)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, plotBottom);
+        ctx.stroke();
+      }
+      const pointerY = lastCrosshairPoint.y;
+      if (pointerY >= 0 && pointerY <= plotBottom) {
+        const lineY = snapInfo ? snapInfo.y : pointerY;
+        const cy = Math.round(lineY) + 0.5;
+        ctx.strokeStyle = snapInfo
+          ? "rgba(56, 189, 248, 0.75)"
+          : "rgba(56, 189, 248, 0.4)";
+        ctx.lineWidth = snapInfo ? 1.25 : 1;
+        ctx.beginPath();
+        ctx.moveTo(0, cy);
+        ctx.lineTo(plotRight, cy);
+        ctx.stroke();
+      }
+
+      if (hasSelectedProfile) {
+        let labelPrice = null;
+        let labelY = pointerY;
+        if (snapInfo) {
+          labelPrice = snapInfo.bin.mid;
+          labelY = snapInfo.y;
+        } else if (pointerY >= 0 && pointerY <= plotBottom) {
+          labelPrice = candleSeries.coordinateToPrice(pointerY);
+        }
+        if (labelPrice != null && Number.isFinite(labelPrice)) {
+          drawPriceAxisLabel(ctx, {
+            plotRight,
+            width,
+            y: labelY,
+            price: labelPrice,
+            height: plotBottom,
+            fontSize: 12,
+          });
+        }
+      }
+      ctx.restore();
+    }
+
+    if (readoutEl) {
+      const dateText = formatTimestamp(selBar.time, state.interval, state.market);
+      const readoutRight = priceScaleWidth + 8;
+      readoutEl.classList.remove("hidden");
+      readoutEl.classList.add("is-selected");
+      readoutEl.style.right = `${readoutRight}px`;
+      readoutEl.style.maxWidth = `calc(100% - ${readoutRight + 10}px)`;
+      if (selVap) {
+        const sourceTag = selVap.source === "ohlc" ? "（估算）" : "";
+        let binInfo = "";
+        if (snapInfo) {
+          const bin = snapInfo.bin;
+          const volText = formatVolume(bin.totalVol);
+          if (selVap.source === "ohlc") {
+            binInfo = ` · <span class="nc-bin-info">${volText}（估算）</span>`;
+          } else {
+            const buyPct =
+              bin.totalVol > 0
+                ? Math.max(0, Math.min(100, Math.round((bin.upVol / bin.totalVol) * 100)))
+                : 0;
+            binInfo = ` · <span class="nc-bin-info">${volText}（買 ${buyPct}%）</span>`;
+          }
+        }
+        readoutEl.innerHTML = `
+          <span class="nc-sel-label">${escapeHtml(dateText)} 分價量${sourceTag}</span>
+          · <span class="nc-poc">POC ${formatPrice(selVap.pocPrice)}</span>
+          · VA70% [${formatPrice(selVap.valPrice)} - ${formatPrice(selVap.vahPrice)}]${binInfo}
+        `;
+      } else {
+        readoutEl.innerHTML = `<span class="nc-sel-label">${escapeHtml(
+          dateText
+        )} 分價量</span> · 計算中…`;
+      }
+    }
+  }
+
   function drawVap() {
     const dpr = window.devicePixelRatio || 1;
     const width = container.clientWidth;
@@ -310,7 +726,9 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
 
     const visibleBars = state.bars.slice(fromIdx, toIdx + 1);
     const vap = computeVisibleVap(visibleBars, compactVapBins());
-    if (!vap) {
+    const selBar =
+      state.selectedBarTime != null ? state.barMap.get(state.selectedBarTime) : null;
+    if (!vap && !selBar) {
       if (readoutEl) readoutEl.classList.add("hidden");
       return;
     }
@@ -320,55 +738,74 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     const compact = width <= 620;
     const maxBarWidth = Math.min(compact ? 110 : 170, plotRight * 0.24);
 
-    for (const bin of vap.bins) {
-      if (bin.totalVol <= 0) continue;
-      const yTop = candleSeries.priceToCoordinate(bin.high);
-      const yBot = candleSeries.priceToCoordinate(bin.low);
-      if (yTop == null || yBot == null) continue;
-      const topPx = Math.min(yTop, yBot);
-      const barH = Math.max(1.2, Math.abs(yBot - yTop) - 1);
-      const totalW = (bin.totalVol / vap.maxBinVol) * maxBarWidth;
-      const upW = (bin.upVol / bin.totalVol) * totalW;
+    if (vap) {
+      for (const bin of vap.bins) {
+        if (bin.totalVol <= 0) continue;
+        const yTop = candleSeries.priceToCoordinate(bin.high);
+        const yBot = candleSeries.priceToCoordinate(bin.low);
+        if (yTop == null || yBot == null) continue;
+        const topPx = Math.min(yTop, yBot);
+        const barH = Math.max(1.2, Math.abs(yBot - yTop) - 1);
+        const totalW = (bin.totalVol / vap.maxBinVol) * maxBarWidth;
+        const upW = (bin.upVol / bin.totalVol) * totalW;
 
-      vapCtx.fillStyle = PALETTE.upVap;
-      vapCtx.fillRect(plotRight - upW, topPx, upW, barH);
-      vapCtx.fillStyle = PALETTE.downVap;
-      vapCtx.fillRect(plotRight - totalW, topPx, totalW - upW, barH);
+        vapCtx.fillStyle = PALETTE.upVap;
+        vapCtx.fillRect(plotRight - upW, topPx, upW, barH);
+        vapCtx.fillStyle = PALETTE.downVap;
+        vapCtx.fillRect(plotRight - totalW, topPx, totalW - upW, barH);
+      }
+
+      const yVah = candleSeries.priceToCoordinate(vap.vahPrice);
+      const yVal = candleSeries.priceToCoordinate(vap.valPrice);
+      vapCtx.save();
+      vapCtx.setLineDash([4, 4]);
+      vapCtx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+      vapCtx.lineWidth = 1;
+      for (const yLine of [yVah, yVal]) {
+        if (yLine == null) continue;
+        vapCtx.beginPath();
+        vapCtx.moveTo(plotRight - maxBarWidth * 1.2, yLine);
+        vapCtx.lineTo(plotRight, yLine);
+        vapCtx.stroke();
+      }
+
+      const yPoc = candleSeries.priceToCoordinate(vap.pocPrice);
+      if (yPoc != null) {
+        vapCtx.setLineDash([6, 4]);
+        vapCtx.strokeStyle = "#f59e0b";
+        vapCtx.lineWidth = 1.2;
+        vapCtx.beginPath();
+        vapCtx.moveTo(0, yPoc);
+        vapCtx.lineTo(plotRight, yPoc);
+        vapCtx.stroke();
+        vapCtx.fillStyle = "#f59e0b";
+        vapCtx.font = `${compact ? "600 10px" : "600 11px"} -apple-system, sans-serif`;
+        vapCtx.textAlign = "right";
+        vapCtx.fillText(`POC ${formatPrice(vap.pocPrice)}`, plotRight - 8, yPoc - 5);
+      }
+      vapCtx.restore();
     }
 
-    const yVah = candleSeries.priceToCoordinate(vap.vahPrice);
-    const yVal = candleSeries.priceToCoordinate(vap.valPrice);
-    vapCtx.save();
-    vapCtx.setLineDash([4, 4]);
-    vapCtx.strokeStyle = "rgba(148, 163, 184, 0.45)";
-    vapCtx.lineWidth = 1;
-    for (const yLine of [yVah, yVal]) {
-      if (yLine == null) continue;
-      vapCtx.beginPath();
-      vapCtx.moveTo(plotRight - maxBarWidth * 1.2, yLine);
-      vapCtx.lineTo(plotRight, yLine);
-      vapCtx.stroke();
+    if (selBar) {
+      drawSelectedBarVap(vapCtx, {
+        width,
+        height,
+        plotRight,
+        priceScaleWidth,
+        compact,
+        maxBarWidth,
+        palette: PALETTE,
+        selBar,
+      });
+      return;
     }
 
-    const yPoc = candleSeries.priceToCoordinate(vap.pocPrice);
-    if (yPoc != null) {
-      vapCtx.setLineDash([6, 4]);
-      vapCtx.strokeStyle = "#f59e0b";
-      vapCtx.lineWidth = 1.2;
-      vapCtx.beginPath();
-      vapCtx.moveTo(0, yPoc);
-      vapCtx.lineTo(plotRight, yPoc);
-      vapCtx.stroke();
-      vapCtx.fillStyle = "#f59e0b";
-      vapCtx.font = `${compact ? "600 10px" : "600 11px"} -apple-system, sans-serif`;
-      vapCtx.textAlign = "right";
-      vapCtx.fillText(`POC ${formatPrice(vap.pocPrice)}`, plotRight - 8, yPoc - 5);
-    }
-    vapCtx.restore();
-
+    setCrosshairHorzHidden(false);
     if (readoutEl) {
       readoutEl.classList.remove("hidden");
+      readoutEl.classList.remove("is-selected");
       readoutEl.style.right = `${priceScaleWidth + 8}px`;
+      readoutEl.style.maxWidth = "";
       readoutEl.innerHTML = `<span class="nc-poc">POC ${formatPrice(
         vap.pocPrice
       )}</span> · VA70% [${formatPrice(vap.valPrice)} 至 ${formatPrice(vap.vahPrice)}]`;
@@ -385,6 +822,14 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
         "'": "&#39;",
       }[ch];
     });
+  }
+
+  function legendDefaultBar() {
+    if (state.selectedBarTime != null) {
+      const selected = state.barMap.get(state.selectedBarTime);
+      if (selected) return selected;
+    }
+    return state.focusBar || state.lastBar;
   }
 
   function updateLegend(bar) {
@@ -472,7 +917,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
 
     if (state.bars.length) {
       state.lastBar = state.bars[state.bars.length - 1];
-      updateLegend(state.lastBar);
+      updateLegend(legendDefaultBar());
     } else {
       state.lastBar = null;
       updateLegend(null);
@@ -503,6 +948,8 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
 
   async function load(symbol, interval = "1d", noteDate = "") {
     const seq = ++state.seq;
+    clearBarSelection(true);
+    lastCrosshairPoint = null;
     state.interval = interval;
     state.noteDate = noteDate;
     state.loading = true;
@@ -560,12 +1007,89 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
 
   chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleVap);
   chart.subscribeCrosshairMove((param) => {
-    if (!param || !param.time) {
-      updateLegend(state.focusBar || state.lastBar);
+    const hasCrosshair = !!(param && param.time && param.point);
+    lastCrosshairPoint = hasCrosshair
+      ? { x: param.point.x, y: param.point.y }
+      : null;
+    if (state.selectedBarTime != null) scheduleVap();
+    if (!hasCrosshair) {
+      updateLegend(legendDefaultBar());
       return;
     }
     const bar = state.barMap.get(param.time);
     if (bar) updateLegend(bar);
+  });
+
+  // ---------------- 點擊 K 棒高亮單根分價量（手機用雙擊） ----------------
+  const DOUBLE_TAP_MS = 380;
+  const DOUBLE_TAP_DIST = 48;
+  const TAP_MOVE_TOLERANCE = 9;
+  const TAP_MAX_MS = 650;
+  let chartPointerDown = null;
+  let lastChartTap = null;
+  const activeChartPointers = new Set();
+
+  container.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) {
+      chartPointerDown = null;
+      return;
+    }
+    activeChartPointers.add(event.pointerId);
+    if (activeChartPointers.size > 1) {
+      chartPointerDown = null;
+      lastChartTap = null;
+      return;
+    }
+    chartPointerDown = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      t: performance.now(),
+      pointerType:
+        event.pointerType || (window.matchMedia("(pointer: coarse)").matches ? "touch" : "mouse"),
+    };
+  });
+
+  function endChartPointer(event, canceled) {
+    activeChartPointers.delete(event.pointerId);
+    const down = chartPointerDown;
+    if (!down || down.id !== event.pointerId) return;
+    chartPointerDown = null;
+    if (canceled) {
+      lastChartTap = null;
+      return;
+    }
+    const dist = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+    const elapsed = performance.now() - down.t;
+    if (dist > TAP_MOVE_TOLERANCE || elapsed > TAP_MAX_MS) {
+      lastChartTap = null;
+      return;
+    }
+    if (down.pointerType === "touch") {
+      const now = performance.now();
+      const prev = lastChartTap;
+      const isDouble =
+        !!prev &&
+        now - prev.t <= DOUBLE_TAP_MS &&
+        Math.hypot(event.clientX - prev.x, event.clientY - prev.y) <= DOUBLE_TAP_DIST;
+      if (!isDouble) {
+        lastChartTap = { x: event.clientX, y: event.clientY, t: now };
+        return;
+      }
+      lastChartTap = null;
+      toggleBarVapAt(barIndexAtPoint(event.clientX, event.clientY));
+      return;
+    }
+    toggleBarVapAt(barIndexAtPoint(event.clientX, event.clientY));
+  }
+
+  window.addEventListener("pointerup", (event) => endChartPointer(event, false));
+  window.addEventListener("pointercancel", (event) => endChartPointer(event, true));
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.selectedBarTime != null) {
+      clearBarSelection(true);
+    }
   });
 
   const resizeObserver = new ResizeObserver(() => {
@@ -581,6 +1105,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     load,
     chart,
     getState: () => state,
+    clearSelection: () => clearBarSelection(true),
     resize() {
       chart.applyOptions({
         width: container.clientWidth,

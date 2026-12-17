@@ -717,6 +717,20 @@ textarea {
   font-weight: 600;
 }
 
+.note-chart-readout .nc-sel-label {
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.note-chart-readout .nc-bin-info {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.note-chart-readout.is-selected {
+  line-height: 1.45;
+}
+
 .note-chart-status {
   position: absolute;
   left: 50%;
