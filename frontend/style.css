@@ -610,13 +610,6 @@ button, input, select {
   white-space: nowrap;
 }
 
-.legend-note {
-  margin-top: 7px;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--text-muted);
-}
-
 .swatch {
   display: inline-block;
   width: 11px;
@@ -720,6 +713,25 @@ button, input, select {
   font-weight: 600;
 }
 
+.legend-tip {
+  pointer-events: auto;
+  cursor: help;
+  border-radius: 3px;
+}
+
+.legend-tip:hover {
+  color: #f8fafc;
+}
+
+.legend-tip:hover b {
+  color: #ffffff;
+}
+
+.legend-tip:focus-visible {
+  outline: 1px solid rgba(56, 189, 248, 0.7);
+  outline-offset: 2px;
+}
+
 .legend-vpa {
   margin-top: 6px;
   display: flex;
@@ -777,12 +789,23 @@ button, input, select {
   font-size: 16px;
 }
 
+.vap-readout .vap-sel-label {
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.vap-readout .vap-bin-info {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
 .vap-readout {
   position: absolute;
   top: 10px;
   right: 90px;
   z-index: 6;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: help;
   background: rgba(11, 15, 23, 0.8);
   border: 1px solid rgba(36, 48, 71, 0.75);
   border-radius: 7px;
@@ -790,6 +813,35 @@ button, input, select {
   font-size: 16px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.vap-readout.hidden {
+  display: none;
+}
+
+.vap-readout:focus-visible {
+  outline: 1px solid rgba(56, 189, 248, 0.7);
+  outline-offset: 2px;
+}
+
+.ui-tooltip {
+  position: fixed;
+  z-index: 60;
+  width: max-content;
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(59, 74, 99, 0.95);
+  background: rgba(13, 18, 28, 0.98);
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.55;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.ui-tooltip.hidden {
+  display: none;
 }
 
 .loading-overlay {
@@ -1402,6 +1454,12 @@ button, input, select {
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .vap-readout.vap-selected {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.45;
+  }
 
   .toast {
     left: 12px;
@@ -1561,6 +1619,12 @@ button, input, select {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .vap-readout.vap-selected {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.4;
   }
 }
 

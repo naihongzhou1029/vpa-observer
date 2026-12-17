@@ -303,6 +303,23 @@ def get_bars(symbol: str, interval: str, limit: int = 2000) -> list[dict[str, An
         return [dict(r) for r in rows]
 
 
+def get_bars_between(
+    symbol: str, interval: str, start_ts: int, end_ts: int
+) -> list[dict[str, Any]]:
+    """Fetch OHLCV bars with ts inside [start_ts, end_ts] in ascending order."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT ts, open, high, low, close, volume
+            FROM ohlcv
+            WHERE symbol = ? AND interval = ? AND ts >= ? AND ts <= ?
+            ORDER BY ts ASC
+            """,
+            (symbol, interval, int(start_ts), int(end_ts)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def has_bars(symbol: str, interval: str) -> bool:
     """Check whether any bars exist in SQLite for symbol and interval."""
     with get_conn() as conn:

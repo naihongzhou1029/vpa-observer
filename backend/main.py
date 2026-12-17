@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import db, fetcher, notes, scheduler, vpa
+from backend import db, fetcher, notes, scheduler, vap, vpa
 
 logging.basicConfig(
     level=logging.INFO,
@@ -282,6 +282,33 @@ def api_get_bars(
         "summary": analysis["summary"],
         "notes": note_meta,
     }
+
+
+@app.get("/api/vap/bar")
+def api_get_bar_vap(
+    symbol: str = Query(..., description="Ticker symbol, e.g. 2330, 2330.TW, NVDA"),
+    interval: str = Query("1d", description="Timeframe: 5m, 15m, 60m, 1d, 1w, 1mo"),
+    time: int = Query(..., description="Clicked bar timestamp in epoch seconds"),
+    bins: int = Query(40, ge=8, le=120, description="Number of price bins"),
+) -> dict[str, Any]:
+    """Return the per-bar volume-at-price profile for a clicked K bar."""
+    if interval not in fetcher.SUPPORTED_INTERVALS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported interval '{interval}'. Allowed: {fetcher.SUPPORTED_INTERVALS}",
+        )
+    try:
+        canonical, market = fetcher.normalize_symbol(symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    payload = vap.compute_bar_vap(canonical, market, interval, time, num_bins=bins)
+    if not payload:
+        raise HTTPException(
+            status_code=404, detail="此 K 棒沒有可用的分價量資料"
+        )
+    payload["symbol"] = canonical
+    payload["market"] = market
+    return payload
 
 
 @app.post("/api/sync")
