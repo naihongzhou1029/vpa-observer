@@ -40,7 +40,7 @@ def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
         return (
             "effort_no_result",
             "量大價滯",
-            "量比達 1.5x 以上且超過幅比 1.5 倍：成交量明顯放大，但收盤淨變動相對落後（努力無結果）。",
+            "成交量明顯放大，但收盤淨變動相對落後（努力無結果）。",
             "aboveBar",
             "square",
         )
