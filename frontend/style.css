@@ -449,6 +449,16 @@ button, input, select {
   color: #052e16;
 }
 
+.tag-pill.tag-blue {
+  border-color: rgba(59, 130, 246, 0.35);
+  color: rgba(96, 165, 250, 0.85);
+}
+.tag-pill.tag-blue.active {
+  background: rgba(59, 130, 246, 0.88);
+  border-color: #3b82f6;
+  color: #fff;
+}
+
 .watchlist-scroll {
   flex: 1;
   overflow-y: auto;
@@ -589,10 +599,52 @@ button, input, select {
   font-variant-numeric: tabular-nums;
 }
 
-.vpa-legend-box .legend-title {
+.vpa-legend-box .legend-title,
+.vpa-divergence-box .legend-title {
   font-size: 15px;
   color: var(--text-muted);
   margin-bottom: 6px;
+}
+
+.vpa-divergence-box {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 9px;
+  margin-bottom: 9px;
+}
+
+.divergence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.divergence-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.divergence-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  color: var(--text-secondary);
+}
+
+.divergence-emoji {
+  font-size: 16px;
+  line-height: 1;
+  width: 18px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.divergence-crit {
+  font-size: 13px;
+  color: var(--text-muted);
+  padding-left: 24px;
+  line-height: 1.35;
 }
 
 .legend-grid {

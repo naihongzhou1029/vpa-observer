@@ -21,7 +21,7 @@ DEFAULT_WATCHLIST: list[tuple[str, str, str]] = [
     ("SPY", "US", "SPDR S&P 500"),
 ]
 
-VALID_TAGS: tuple[str, ...] = ("red", "yellow", "green")
+VALID_TAGS: tuple[str, ...] = ("red", "yellow", "green", "blue")
 
 
 def _parse_tags(raw: str | None) -> list[str]:

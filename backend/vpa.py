@@ -19,87 +19,39 @@ def _classify_volume_grade(vol_ratio: float) -> str:
     return "low"
 
 
+DIVERGENCE_MIN_RATIO = 1.5
+DIVERGENCE_FACTOR = 1.5
+
+
 def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
-    """Detect the highest-priority VPA anomaly/signal on a single bar.
+    """Detect a volume-price divergence on a single bar.
+
+    A bar is marked only when one side (volume or price move) is elevated
+    (>= DIVERGENCE_MIN_RATIO) and dominates the other by at least
+    DIVERGENCE_FACTOR. Bars where both ratios move together are validated
+    and stay unmarked.
 
     Returns: (signal_code, signal_label, signal_desc, marker_position, marker_shape)
     """
     vol_ratio = float(row["vol_ratio"])
-    tr_ratio = float(row["tr_ratio"])
-    close_pos = float(row["close_pos"])
-    upper_wick_ratio = float(row["upper_wick_ratio"])
-    lower_wick_ratio = float(row["lower_wick_ratio"])
-    is_bull = bool(row["close"] >= row["open"])
+    move_ratio = float(row["net_move_ratio"])
 
-    # 1. Climax volume + wide true range
-    if vol_ratio >= 1.8 and tr_ratio >= 1.5:
-        if is_bull and close_pos >= 0.7:
-            return (
-                "climax_bull",
-                "爆量長紅",
-                "量比與振幅同步放大且收於高檔，多方動能強勁（若處高檔需留意買盤高潮）。",
-                "belowBar",
-                "arrowUp",
-            )
-        if (not is_bull) and close_pos <= 0.3:
-            return (
-                "climax_bear",
-                "爆量長黑",
-                "放量長黑且收於低檔，賣壓沉重（若處低檔則可能是恐慌拋售高潮）。",
-                "aboveBar",
-                "arrowDown",
-            )
-
-    # 2. Effort vs Result anomaly (high volume, narrow true range)
-    if vol_ratio >= 1.6 and tr_ratio <= 0.65:
-        pos = "aboveBar" if is_bull else "belowBar"
-        shape = "arrowDown" if pos == "aboveBar" else "arrowUp"
+    if vol_ratio >= DIVERGENCE_MIN_RATIO and vol_ratio >= move_ratio * DIVERGENCE_FACTOR:
         return (
             "effort_no_result",
             "量大價滯",
-            "成交量顯著放大但價格振幅狹窄（努力無結果），暗示主力在關鍵價位吸籌或出貨阻擋。",
-            pos,
-            shape,
+            "量比達 1.5x 以上且超過幅比 1.5 倍：成交量明顯放大，但收盤淨變動相對落後（努力無結果）。",
+            "aboveBar",
+            "square",
         )
-
-    # 3. Long wick anomalies under elevated volume
-    if vol_ratio >= 1.3:
-        if lower_wick_ratio >= 0.55:
-            return (
-                "stopping_volume",
-                "下影止跌量",
-                "高量伴隨長下影線，顯示低檔有買盤承接測試（Stopping Volume）。",
-                "belowBar",
-                "arrowUp",
-            )
-        if upper_wick_ratio >= 0.55:
-            return (
-                "buying_climax_rejection",
-                "上影遇阻量",
-                "高量伴隨長上影線，顯示高檔遭遇顯著供給拋壓（Buying Climax Rejection）。",
-                "aboveBar",
-                "arrowDown",
-            )
-
-    # 4. Low-volume tests (No Supply / No Demand)
-    if vol_ratio <= 0.65 and tr_ratio <= 0.75:
-        if lower_wick_ratio >= 0.40 and is_bull:
-            return (
-                "low_vol_test_supply",
-                "縮量測底",
-                "成交量明顯萎縮且下影收紅，浮額清洗完畢（Test of Supply）。",
-                "belowBar",
-                "arrowUp",
-            )
-        if is_bull and tr_ratio <= 0.60 and close_pos >= 0.60:
-            return (
-                "no_demand",
-                "無量上攻",
-                "價格上漲但量能低迷（No Demand），需警惕續航力不足。",
-                "aboveBar",
-                "arrowDown",
-            )
-
+    if move_ratio >= DIVERGENCE_MIN_RATIO and move_ratio >= vol_ratio * DIVERGENCE_FACTOR:
+        return (
+            "result_no_effort",
+            "量滯價大",
+            "幅比達 1.5x 以上且超過量比 1.5 倍：收盤淨變動明顯放大，但成交量相對不足（結果缺少量能確認）。",
+            "aboveBar",
+            "circle",
+        )
     return ("", "", "", "", "")
 
 
@@ -117,29 +69,18 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
         }
 
     df = pd.DataFrame(bars)
-    df["spread"] = (df["high"] - df["low"]).clip(lower=0.0)
     df["body"] = (df["close"] - df["open"]).abs()
     prev_close = df["close"].shift(1)
-    # True Range includes gaps: max(intraday high-low, |high-prev close|, |low-prev close|)
-    df["true_range"] = np.maximum(
-        df["spread"],
-        np.maximum(
-            (df["high"] - prev_close).abs().fillna(0.0),
-            (df["low"] - prev_close).abs().fillna(0.0),
-        ),
-    )
+    # 幅比：收盤相對前收盤的淨位移 |收 − 前收|（等於實體加跳空），
+    # 以 20 期平均同值為基準；首根沒有前收，退回首根實體 |收 − 開|。
+    df["net_move"] = (df["close"] - prev_close).abs().fillna(df["body"])
     df["vol_ma20"] = df["volume"].rolling(window=20, min_periods=1).mean()
-    df["tr_ma20"] = df["true_range"].rolling(window=20, min_periods=1).mean()
+    df["net_move_ma20"] = df["net_move"].rolling(window=20, min_periods=1).mean()
 
     df["vol_ratio"] = np.where(df["vol_ma20"] > 0, df["volume"] / df["vol_ma20"], 1.0)
-    df["tr_ratio"] = np.where(df["tr_ma20"] > 0, df["true_range"] / df["tr_ma20"], 1.0)
-
-    upper_wick = df["high"] - df[["open", "close"]].max(axis=1)
-    lower_wick = df[["open", "close"]].min(axis=1) - df["low"]
-
-    df["upper_wick_ratio"] = np.where(df["spread"] > 0, upper_wick / df["spread"], 0.0)
-    df["lower_wick_ratio"] = np.where(df["spread"] > 0, lower_wick / df["spread"], 0.0)
-    df["close_pos"] = np.where(df["spread"] > 0, (df["close"] - df["low"]) / df["spread"], 0.5)
+    df["net_move_ratio"] = np.where(
+        df["net_move_ma20"] > 0, df["net_move"] / df["net_move_ma20"], 1.0
+    )
 
     enriched_bars: list[dict[str, Any]] = []
     markers: list[dict[str, Any]] = []
@@ -147,9 +88,9 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
 
     for idx, row in df.iterrows():
         vol_ratio = round(float(row["vol_ratio"]), 2)
-        true_range = round(float(row["true_range"]), 4)
-        tr_ma20 = round(float(row["tr_ma20"]), 4)
-        tr_ratio = round(float(row["tr_ratio"]), 2)
+        net_move = round(float(row["net_move"]), 4)
+        net_move_ma20 = round(float(row["net_move_ma20"]), 4)
+        net_move_ratio = round(float(row["net_move_ratio"]), 2)
         grade = _classify_volume_grade(vol_ratio)
         # Skip signal detection on the very first 3 warmup bars
         if idx >= 3 and row["volume"] > 0:
@@ -168,9 +109,9 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
                 "volume": float(row["volume"]),
                 "vol_ma20": round(float(row["vol_ma20"]), 2),
                 "vol_ratio": vol_ratio,
-                "true_range": true_range,
-                "tr_ma20": tr_ma20,
-                "tr_ratio": tr_ratio,
+                "net_move": net_move,
+                "net_move_ma20": net_move_ma20,
+                "net_move_ratio": net_move_ratio,
                 "volume_grade": grade,
                 "signal": sig_code,
                 "signal_label": sig_label,

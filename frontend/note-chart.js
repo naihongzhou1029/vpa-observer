@@ -87,11 +87,14 @@ function volumeColorForBar(bar) {
   return "rgba(92, 107, 127, 0.45)";
 }
 
-function markerColorForGrade(grade) {
-  if (grade === "ultra_high") return "#e040fb";
-  if (grade === "high") return "#f59e0b";
-  if (grade === "normal") return "#38bdf8";
-  return "#5c6b7f";
+function markerStyleForSignal(signal) {
+  if (signal === "effort_no_result") {
+    return { color: "#f9fafb", shape: "circle", text: "🐢" };
+  }
+  if (signal === "result_no_effort") {
+    return { color: "#f9fafb", shape: "circle", text: "🎈" };
+  }
+  return { color: "#94a3b8", shape: "circle", text: "" };
 }
 
 const PALETTE = {
@@ -843,8 +846,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     const change = prevClose > 0 ? ((bar.close - prevClose) / prevClose) * 100 : 0;
     const color = bar.close >= prevClose ? PALETTE.up : PALETTE.down;
     const baseVol = getBarBaseVolume(bar);
-    const trRatio =
-      bar.tr_ratio != null ? bar.tr_ratio : bar.spread_ratio != null ? bar.spread_ratio : 1;
+    const moveRatio = bar.net_move_ratio != null ? bar.net_move_ratio : 1;
     const gradeText = GRADE_LABELS[bar.volume_grade] || bar.volume_grade || "";
 
     legendEl.innerHTML = `
@@ -869,7 +871,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
         <span>量 <b>${formatVolume(bar.volume)}</b></span>
         <span class="nc-dim">20MA ${baseVol != null ? formatVolume(baseVol) : "--"}</span>
         <span>量比 <b>${Number(bar.vol_ratio || 0).toFixed(2)}x</b></span>
-        <span class="nc-dim">TR ${Number(trRatio).toFixed(2)}x</span>
+        <span class="nc-dim">幅比 ${Number(moveRatio).toFixed(2)}x</span>
         <span class="nc-grade ${escapeHtml(bar.volume_grade || "")}">${escapeHtml(
           gradeText
         )}</span>
@@ -902,15 +904,14 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     volMaSeries.setData(volMaData);
 
     const styledMarkers = state.markers.map((marker) => {
-      const bar = state.barMap.get(marker.time);
-      const grade = marker.volume_grade || (bar ? bar.volume_grade : "normal");
+      const style = markerStyleForSignal(marker.signal);
       return {
         time: marker.time,
         position: marker.position,
-        color: markerColorForGrade(grade),
-        shape: marker.position === "belowBar" ? "arrowUp" : "arrowDown",
-        text: "",
-        size: 0.6,
+        color: style.color,
+        shape: style.shape,
+        text: style.text,
+        size: 0,
       };
     });
     candleSeries.setMarkers(styledMarkers);

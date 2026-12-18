@@ -147,11 +147,14 @@
     return "rgba(92, 107, 127, 0.45)";
   }
 
-  function markerColorForGrade(grade) {
-    if (grade === "ultra_high") return "#e040fb";
-    if (grade === "high") return "#f59e0b";
-    if (grade === "normal") return "#38bdf8";
-    return "#5c6b7f";
+  function markerStyleForSignal(signal) {
+    if (signal === "effort_no_result") {
+      return { color: "#f9fafb", shape: "circle", text: "🐢" };
+    }
+    if (signal === "result_no_effort") {
+      return { color: "#f9fafb", shape: "circle", text: "🎈" };
+    }
+    return { color: "#94a3b8", shape: "circle", text: "" };
   }
 
   // Responsive helpers (iOS / mobile drawer)
@@ -167,8 +170,8 @@
       "分價量摘要。未選取 K 棒時顯示目前可見範圍的 POC 與 VA70%；POC 是成交量最大的價格格（控制點），VA70% 是從 POC 往上下逐格納入相鄰較大成交量，直到涵蓋約 70% 總量的價值區間 [下限 - 上限]。選取 K 棒後改顯示該根自己的分價量；游標吸附格位時，末尾再附上該格成交量與買盤比例。",
     volRatio:
       "量比：當根 K 棒成交量 ÷ 20 期平均成交量（20MA）。1.0x 代表等於近 20 期平均；≥ 2.0x 為超大量、1.3 至 2.0x 為高量、0.7 至 1.3x 為均量、低於 0.7x 為縮量。",
-    trRatio:
-      "幅比(TR)：True Range ÷ 20 期平均 True Range（含跳空）。True Range 取 高 − 低、|高 − 前收|、|低 − 前收| 三者最大；大於 1 表示當根振幅大於近 20 期平均。",
+    moveRatio:
+      "幅比：當根收盤相對前收盤的淨變動 |收 − 前收|（等於實體加跳空）÷ 20 期平均 |收 − 前收|。大於 1 表示收盤確認的淨位移大於近 20 期平均；盤中留上影或長腳代表推進被拒絕，仍需搭配實體方向與影線判讀。",
   };
   let tooltipHideTimer = null;
   let activeTipTarget = null;
@@ -466,12 +469,7 @@
     const baseVol = getBarBaseVolume(bar);
 
     lgTime.textContent = formatTimestamp(bar.time, state.interval, state.market);
-    const trRatio =
-      bar.tr_ratio != null
-        ? bar.tr_ratio
-        : bar.spread_ratio != null
-        ? bar.spread_ratio
-        : 1;
+    const moveRatio = bar.net_move_ratio != null ? bar.net_move_ratio : 1;
     lgOhlc.innerHTML = `
       <span>開 <b>${formatPrice(bar.open)}</b></span>
       <span>高 <b>${formatPrice(bar.high)}</b></span>
@@ -480,7 +478,7 @@
       <span style="color:${chgColor}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>
       <span>量 <b>${formatVolume(bar.volume)}</b> <small style="color:#9ca3af">(20MA ${baseVol != null ? formatVolume(baseVol) : "--"})</small></span>
       <span class="legend-tip" data-tip-key="volRatio" tabindex="0">量比 <b>${bar.vol_ratio.toFixed(2)}x</b></span>
-      <span class="legend-tip" data-tip-key="trRatio" tabindex="0">幅比(TR) <b>${Number(trRatio).toFixed(2)}x</b></span>
+      <span class="legend-tip" data-tip-key="moveRatio" tabindex="0">幅比 <b>${Number(moveRatio).toFixed(2)}x</b></span>
     `;
     if (activeTipTarget && !document.contains(activeTipTarget)) hideUiTooltip();
 
@@ -529,15 +527,14 @@
 
     if (state.showMarkers) {
       const styledMarkers = state.markers.map((m) => {
-        const bar = state.barMap.get(m.time);
-        const grade = m.volume_grade || (bar ? bar.volume_grade : "normal");
+        const style = markerStyleForSignal(m.signal);
         return {
           time: m.time,
           position: m.position,
-          color: markerColorForGrade(grade),
-          shape: m.position === "belowBar" ? "arrowUp" : "arrowDown",
-          text: "",
-          size: 1,
+          color: style.color,
+          shape: style.shape,
+          text: style.text,
+          size: 0,
         };
       });
       candleSeries.setMarkers(styledMarkers);
@@ -2057,6 +2054,7 @@
             { key: "red", label: "紅", cls: "tag-red", active: tags.includes("red") },
             { key: "yellow", label: "黃", cls: "tag-yellow", active: tags.includes("yellow") },
             { key: "green", label: "綠", cls: "tag-green", active: tags.includes("green") },
+            { key: "blue", label: "藍", cls: "tag-blue", active: tags.includes("blue") },
           ]
             .map(
               (t) =>
@@ -2198,6 +2196,33 @@
   }
 
   // ---------------- Event Handlers ----------------
+  const TAG_FILTER_KEY = "vpa-tag-filters";
+  const TAG_FILTER_VALUES = new Set(["none", "red", "yellow", "green", "blue"]);
+
+  function saveTagFilters() {
+    try {
+      localStorage.setItem(TAG_FILTER_KEY, JSON.stringify(Array.from(state.activeTagFilters)));
+    } catch (_) {}
+  }
+
+  function readTagFilters() {
+    let stored = null;
+    try {
+      stored = localStorage.getItem(TAG_FILTER_KEY);
+    } catch (_) {}
+    if (!stored) return;
+    try {
+      const parsed = JSON.parse(stored);
+      if (!Array.isArray(parsed)) return;
+      state.activeTagFilters = new Set(
+        parsed.filter((v) => typeof v === "string" && TAG_FILTER_VALUES.has(v))
+      );
+    } catch (_) {}
+    tagFilterBar.querySelectorAll(".tag-pill").forEach((btn) => {
+      btn.classList.toggle("active", state.activeTagFilters.has(btn.dataset.filter));
+    });
+  }
+
   tagFilterBar.querySelectorAll(".tag-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
       const filterKey = btn.dataset.filter;
@@ -2208,6 +2233,7 @@
         state.activeTagFilters.add(filterKey);
         btn.classList.add("active");
       }
+      saveTagFilters();
       renderWatchlist();
     });
   });
@@ -2636,6 +2662,7 @@
   // Boot
   (async function init() {
     readNotesPreference();
+    readTagFilters();
     setToolbarCollapsed(initToolbarCollapsed(), false);
     syncSidebarForViewport();
     // Mobile default: keep watchlist drawer closed so chart is usable immediately
