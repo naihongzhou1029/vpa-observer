@@ -20,37 +20,29 @@ def _classify_volume_grade(vol_ratio: float) -> str:
 
 
 DIVERGENCE_MIN_RATIO = 1.5
-DIVERGENCE_FACTOR = 1.5
+VOLUME_DOMINANCE_FACTOR = 1.5
 
 
 def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
     """Detect a volume-price divergence on a single bar.
 
-    A bar is marked only when one side (volume or price move) is elevated
-    (>= DIVERGENCE_MIN_RATIO) and dominates the other by at least
-    DIVERGENCE_FACTOR. Bars where both ratios move together are validated
-    and stay unmarked.
+    Only the heavy-volume stall is flagged: volume is elevated
+    (>= DIVERGENCE_MIN_RATIO) and dominates the net move by at least
+    VOLUME_DOMINANCE_FACTOR. Bars where both ratios move together are
+    validated and stay unmarked.
 
     Returns: (signal_code, signal_label, signal_desc, marker_position, marker_shape)
     """
     vol_ratio = float(row["vol_ratio"])
     move_ratio = float(row["net_move_ratio"])
 
-    if vol_ratio >= DIVERGENCE_MIN_RATIO and vol_ratio >= move_ratio * DIVERGENCE_FACTOR:
+    if vol_ratio >= DIVERGENCE_MIN_RATIO and vol_ratio >= move_ratio * VOLUME_DOMINANCE_FACTOR:
         return (
             "effort_no_result",
             "量大價滯",
             "量比達 1.5x 以上且超過幅比 1.5 倍：成交量明顯放大，但收盤淨變動相對落後（努力無結果）。",
             "aboveBar",
             "square",
-        )
-    if move_ratio >= DIVERGENCE_MIN_RATIO and move_ratio >= vol_ratio * DIVERGENCE_FACTOR:
-        return (
-            "result_no_effort",
-            "量滯價大",
-            "幅比達 1.5x 以上且超過量比 1.5 倍：收盤淨變動明顯放大，但成交量相對不足（結果缺少量能確認）。",
-            "aboveBar",
-            "circle",
         )
     return ("", "", "", "", "")
 

@@ -10,7 +10,7 @@
   <title>VPA-Observer · 台美股量價看盤</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=20261218g" />
+  <link rel="stylesheet" href="/static/style.css?v=20261218i" />
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -61,7 +61,7 @@
         <input type="checkbox" id="chk-notes" checked />
         <span>投資筆記</span>
       </label>
-      <label class="toggle-chip" title="顯示或隱藏量價背離標記：🐢 量大價滯、🎈 量滯價大">
+      <label class="toggle-chip" title="顯示或隱藏量價背離標記：🐢 量大價滯">
         <input type="checkbox" id="chk-vpa-markers" checked />
         <span>VPA 標記</span>
       </label>
@@ -104,12 +104,6 @@
                 <span class="divergence-emoji">🐢</span><span>量大價滯</span>
               </div>
               <div class="divergence-crit">量比 ≥ 1.5x，且量比是幅比的 1.5 倍以上</div>
-            </div>
-            <div class="divergence-row" title="收盤淨變動放大，但成交量跟不上">
-              <div class="divergence-main">
-                <span class="divergence-emoji">🎈</span><span>量滯價大</span>
-              </div>
-              <div class="divergence-crit">幅比 ≥ 1.5x，且幅比是量比的 1.5 倍以上</div>
             </div>
           </div>
         </div>
@@ -166,6 +160,6 @@
   <div id="toast" class="toast hidden"></div>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
-  <script src="/static/app.js?v=20261218g"></script>
+  <script src="/static/app.js?v=20261218i"></script>
 </body>
 </html>

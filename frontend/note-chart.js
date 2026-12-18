@@ -91,9 +91,6 @@ function markerStyleForSignal(signal) {
   if (signal === "effort_no_result") {
     return { color: "#f9fafb", shape: "circle", text: "🐢" };
   }
-  if (signal === "result_no_effort") {
-    return { color: "#f9fafb", shape: "circle", text: "🎈" };
-  }
   return { color: "#94a3b8", shape: "circle", text: "" };
 }
 
