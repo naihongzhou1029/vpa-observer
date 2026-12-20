@@ -217,6 +217,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     selectedVap: null,
     selectedVapLoading: false,
     selectedVapSeq: 0,
+    selectedVapBinIdx: null,
   };
 
   const chart = window.LightweightCharts.createChart(container, {
@@ -286,6 +287,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
 
   // ---------------- 單根 K 棒分價量：高亮、快取與查詢 ----------------
   let lastCrosshairPoint = null;
+  let lastRenderedVapSnapIdx = null;
   let crosshairHorzHidden = false;
 
   function setCrosshairHorzHidden(hidden) {
@@ -318,6 +320,8 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     state.selectedVap = null;
     state.selectedVapLoading = false;
     state.selectedVapSeq += 1;
+    state.selectedVapBinIdx = null;
+    lastRenderedVapSnapIdx = null;
     setCrosshairHorzHidden(false);
     if (hadSelection) updateLegend(legendDefaultBar());
     if (redraw) scheduleVap();
@@ -327,6 +331,8 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     const seq = ++state.selectedVapSeq;
     state.selectedVap = null;
     state.selectedVapLoading = true;
+    state.selectedVapBinIdx = null;
+    lastRenderedVapSnapIdx = null;
     scheduleVap();
     const url = `/api/vap/bar?symbol=${encodeURIComponent(
       state.symbol
@@ -346,6 +352,8 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
         state.selectedBarTime = null;
         state.selectedVap = null;
         state.selectedVapLoading = false;
+        state.selectedVapBinIdx = null;
+        lastRenderedVapSnapIdx = null;
         setCrosshairHorzHidden(false);
         updateLegend(legendDefaultBar());
         scheduleVap();
@@ -395,8 +403,65 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     return idx;
   }
 
+  function isTextEditable(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    if (typeof el.closest === "function" && el.closest(".cm-editor")) return true;
+    const tag = (el.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      return !["button", "submit", "checkbox", "radio", "range", "color", "file"].includes(t);
+    }
+    return false;
+  }
+
+  function findPocBinIndex(selVap) {
+    if (!selVap || !Array.isArray(selVap.bins) || !selVap.bins.length) return -1;
+    let bestIdx = -1;
+    let bestVol = -Infinity;
+    for (let i = 0; i < selVap.bins.length; i += 1) {
+      const vol = Number(selVap.bins[i].totalVol) || 0;
+      if (vol > bestVol) {
+        bestVol = vol;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  function stepSelectedVapBin(delta) {
+    if (state.selectedBarTime == null) return false;
+    const selVap = state.selectedVap;
+    if (!selVap || !Array.isArray(selVap.bins) || !selVap.bins.length || !(selVap.maxBinVol > 0)) {
+      return false;
+    }
+    const maxIdx = selVap.bins.length - 1;
+    let nextIdx;
+    if (state.selectedVapBinIdx != null) {
+      nextIdx = Math.max(0, Math.min(maxIdx, state.selectedVapBinIdx + delta));
+    } else if (lastRenderedVapSnapIdx != null) {
+      nextIdx = Math.max(0, Math.min(maxIdx, lastRenderedVapSnapIdx + delta));
+    } else {
+      const pocIdx = findPocBinIndex(selVap);
+      nextIdx = pocIdx >= 0 ? pocIdx : delta > 0 ? 0 : maxIdx;
+    }
+    state.selectedVapBinIdx = nextIdx;
+    scheduleVap();
+    return true;
+  }
+
   function computeSelectedVapSnap(selBar, selVap, enabled, plotBottom, pad = 0) {
-    if (!enabled || !lastCrosshairPoint) return null;
+    if (!enabled) return null;
+    if (state.selectedVapBinIdx != null) {
+      const idx = state.selectedVapBinIdx;
+      if (idx < 0 || idx >= selVap.bins.length) return null;
+      const bin = selVap.bins[idx];
+      const yMid = candleSeries.priceToCoordinate(bin.mid);
+      if (yMid == null || yMid < 0 || yMid > plotBottom) return null;
+      return { idx, bin, y: yMid, source: "keyboard" };
+    }
+    if (!lastCrosshairPoint) return null;
     const yHigh = candleSeries.priceToCoordinate(selBar.high);
     const yLow = candleSeries.priceToCoordinate(selBar.low);
     if (yHigh == null || yLow == null) return null;
@@ -419,7 +484,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
       }
     }
     if (bestIdx < 0 || bestY == null) return null;
-    return { idx: bestIdx, bin: selVap.bins[bestIdx], y: bestY };
+    return { idx: bestIdx, bin: selVap.bins[bestIdx], y: bestY, source: "mouse" };
   }
 
   function drawPriceAxisLabel(ctx, { plotRight, width, y, price, height, fontSize }) {
@@ -528,6 +593,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
       plotBottom,
       panelPad
     );
+    lastRenderedVapSnapIdx = snapInfo ? snapInfo.idx : null;
     if (hasSelectedProfile) {
       const yTopSelected = candleSeries.priceToCoordinate(selBar.high);
       const yBotSelected = candleSeries.priceToCoordinate(selBar.low);
@@ -610,9 +676,14 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     }
 
     // 4) 遮罩之上補回十字線，讓選取後仍可移動查價；水平線吸附到分價量格位
-    if (lastCrosshairPoint) {
+    if (lastCrosshairPoint || snapInfo) {
       ctx.save();
-      if (lastCrosshairPoint.x >= 0 && lastCrosshairPoint.x <= plotRight) {
+      if (
+        lastCrosshairPoint &&
+        (!snapInfo || snapInfo.source !== "keyboard") &&
+        lastCrosshairPoint.x >= 0 &&
+        lastCrosshairPoint.x <= plotRight
+      ) {
         const cx = Math.round(lastCrosshairPoint.x) + 0.5;
         ctx.strokeStyle = "rgba(56, 189, 248, 0.4)";
         ctx.lineWidth = 1;
@@ -621,9 +692,8 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
         ctx.lineTo(cx, plotBottom);
         ctx.stroke();
       }
-      const pointerY = lastCrosshairPoint.y;
-      if (pointerY >= 0 && pointerY <= plotBottom) {
-        const lineY = snapInfo ? snapInfo.y : pointerY;
+      const lineY = snapInfo ? snapInfo.y : lastCrosshairPoint ? lastCrosshairPoint.y : null;
+      if (lineY != null && lineY >= 0 && lineY <= plotBottom) {
         const cy = Math.round(lineY) + 0.5;
         ctx.strokeStyle = snapInfo
           ? "rgba(56, 189, 248, 0.75)"
@@ -637,14 +707,15 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
 
       if (hasSelectedProfile) {
         let labelPrice = null;
-        let labelY = pointerY;
+        let labelY = lineY;
         if (snapInfo) {
           labelPrice = snapInfo.bin.mid;
           labelY = snapInfo.y;
-        } else if (pointerY >= 0 && pointerY <= plotBottom) {
-          labelPrice = candleSeries.coordinateToPrice(pointerY);
+        } else if (lastCrosshairPoint && lastCrosshairPoint.y >= 0 && lastCrosshairPoint.y <= plotBottom) {
+          labelPrice = candleSeries.coordinateToPrice(lastCrosshairPoint.y);
+          labelY = lastCrosshairPoint.y;
         }
-        if (labelPrice != null && Number.isFinite(labelPrice)) {
+        if (labelPrice != null && Number.isFinite(labelPrice) && labelY != null) {
           drawPriceAxisLabel(ctx, {
             plotRight,
             width,
@@ -1006,9 +1077,19 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
   chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleVap);
   chart.subscribeCrosshairMove((param) => {
     const hasCrosshair = !!(param && param.time && param.point);
-    lastCrosshairPoint = hasCrosshair
+    const prevPoint = lastCrosshairPoint;
+    const nextPoint = hasCrosshair
       ? { x: param.point.x, y: param.point.y }
       : null;
+    const pointerMoved =
+      !!nextPoint &&
+      (!prevPoint ||
+        Math.abs(nextPoint.x - prevPoint.x) > 0.5 ||
+        Math.abs(nextPoint.y - prevPoint.y) > 0.5);
+    if (pointerMoved && state.selectedVapBinIdx != null) {
+      state.selectedVapBinIdx = null;
+    }
+    lastCrosshairPoint = nextPoint;
     if (state.selectedBarTime != null) scheduleVap();
     if (!hasCrosshair) {
       updateLegend(legendDefaultBar());
@@ -1087,6 +1168,19 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && state.selectedBarTime != null) {
       clearBarSelection(true);
+      return;
+    }
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      !event.isComposing &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !isTextEditable(document.activeElement)
+    ) {
+      const delta = event.key === "ArrowUp" ? 1 : -1;
+      if (stepSelectedVapBin(delta)) event.preventDefault();
     }
   });
 

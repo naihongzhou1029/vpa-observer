@@ -29,6 +29,7 @@
     selectedVap: null,
     selectedVapLoading: false,
     selectedVapSeq: 0,
+    selectedVapBinIdx: null,
     bars: [],
     barMap: new Map(),
     markers: [],
@@ -164,7 +165,7 @@
   // ---------------- 共用圖表 tooltip（量比／幅比／分價量摘要） ----------------
   const TOOLTIP_TEXTS = {
     vapReadout:
-      "分價量摘要。未選取 K 棒時顯示目前可見範圍的 POC 與 VA70%；POC 是成交量最大的價格格（控制點），VA70% 是從 POC 往上下逐格納入相鄰較大成交量，直到涵蓋約 70% 總量的價值區間 [下限 - 上限]。選取 K 棒後改顯示該根自己的分價量；游標吸附格位時，末尾再附上該格成交量與買盤比例。",
+      "分價量摘要。未選取 K 棒時顯示目前可見範圍的 POC 與 VA70%；POC 是成交量最大的價格格（控制點），VA70% 是從 POC 往上下逐格納入相鄰較大成交量，直到涵蓋約 70% 總量的價值區間 [下限 - 上限]。選取 K 棒後改顯示該根自己的分價量；游標吸附或按 ↑／↓ 鍵逐格切換時，末尾再附上該格成交量與買盤比例。",
     volRatio:
       "量比：當根 K 棒成交量 ÷ 20 期平均成交量（20MA）。1.0x 代表等於近 20 期平均；≥ 2.0x 為超大量、1.3 至 2.0x 為高量、0.7 至 1.3x 為均量、低於 0.7x 為縮量。",
     moveRatio:
@@ -642,6 +643,7 @@
 
   // ---------------- 單根 K 棒分價量：高亮、快取與查詢 ----------------
   let lastCrosshairPoint = null;
+  let lastRenderedVapSnapIdx = null;
   let crosshairHorzHidden = false;
 
   function setCrosshairHorzHidden(hidden) {
@@ -674,6 +676,8 @@
     state.selectedVap = null;
     state.selectedVapLoading = false;
     state.selectedVapSeq += 1;
+    state.selectedVapBinIdx = null;
+    lastRenderedVapSnapIdx = null;
     setCrosshairHorzHidden(false);
     if (hadSelection) {
       setLegendInspecting(false);
@@ -686,6 +690,8 @@
     const seq = ++state.selectedVapSeq;
     state.selectedVap = null;
     state.selectedVapLoading = true;
+    state.selectedVapBinIdx = null;
+    lastRenderedVapSnapIdx = null;
     scheduleVapRedraw();
     const url = `/api/vap/bar?symbol=${encodeURIComponent(
       state.symbol
@@ -703,6 +709,8 @@
         state.selectedBarTime = null;
         state.selectedVap = null;
         state.selectedVapLoading = false;
+        state.selectedVapBinIdx = null;
+        lastRenderedVapSnapIdx = null;
         setCrosshairHorzHidden(false);
         setLegendInspecting(false);
         updateLegend(legendDefaultBar());
@@ -739,8 +747,52 @@
     vapRaf = requestAnimationFrame(drawVap);
   }
 
+  function findPocBinIndex(selVap) {
+    if (!selVap || !Array.isArray(selVap.bins) || !selVap.bins.length) return -1;
+    let bestIdx = -1;
+    let bestVol = -Infinity;
+    for (let i = 0; i < selVap.bins.length; i += 1) {
+      const vol = Number(selVap.bins[i].totalVol) || 0;
+      if (vol > bestVol) {
+        bestVol = vol;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  function stepSelectedVapBin(delta) {
+    if (!state.showVap || state.selectedBarTime == null) return false;
+    const selVap = state.selectedVap;
+    if (!selVap || !Array.isArray(selVap.bins) || !selVap.bins.length || !(selVap.maxBinVol > 0)) {
+      return false;
+    }
+    const maxIdx = selVap.bins.length - 1;
+    let nextIdx;
+    if (state.selectedVapBinIdx != null) {
+      nextIdx = Math.max(0, Math.min(maxIdx, state.selectedVapBinIdx + delta));
+    } else if (lastRenderedVapSnapIdx != null) {
+      nextIdx = Math.max(0, Math.min(maxIdx, lastRenderedVapSnapIdx + delta));
+    } else {
+      const pocIdx = findPocBinIndex(selVap);
+      nextIdx = pocIdx >= 0 ? pocIdx : delta > 0 ? 0 : maxIdx;
+    }
+    state.selectedVapBinIdx = nextIdx;
+    scheduleVapRedraw();
+    return true;
+  }
+
   function computeSelectedVapSnap(selBar, selVap, enabled, plotBottom, pad = 0) {
-    if (!enabled || !lastCrosshairPoint) return null;
+    if (!enabled) return null;
+    if (state.selectedVapBinIdx != null) {
+      const idx = state.selectedVapBinIdx;
+      if (idx < 0 || idx >= selVap.bins.length) return null;
+      const bin = selVap.bins[idx];
+      const yMid = candleSeries.priceToCoordinate(bin.mid);
+      if (yMid == null || yMid < 0 || yMid > plotBottom) return null;
+      return { idx, bin, y: yMid, source: "keyboard" };
+    }
+    if (!lastCrosshairPoint) return null;
     const yHigh = candleSeries.priceToCoordinate(selBar.high);
     const yLow = candleSeries.priceToCoordinate(selBar.low);
     if (yHigh == null || yLow == null) return null;
@@ -763,7 +815,7 @@
       }
     }
     if (bestIdx < 0 || bestY == null) return null;
-    return { idx: bestIdx, bin: selVap.bins[bestIdx], y: bestY };
+    return { idx: bestIdx, bin: selVap.bins[bestIdx], y: bestY, source: "mouse" };
   }
 
   function drawPriceAxisLabel(ctx, { plotRight, width, y, price, height, fontSize }) {
@@ -872,6 +924,7 @@
       plotBottom,
       panelPad
     );
+    lastRenderedVapSnapIdx = snapInfo ? snapInfo.idx : null;
     if (hasSelectedProfile) {
       const yTopSelected = candleSeries.priceToCoordinate(selBar.high);
       const yBotSelected = candleSeries.priceToCoordinate(selBar.low);
@@ -954,9 +1007,14 @@
     }
 
     // 4) 遮罩之上補回十字線，讓選取後仍可移動查價；水平線吸附到分價量格位
-    if (lastCrosshairPoint) {
+    if (lastCrosshairPoint || snapInfo) {
       ctx.save();
-      if (lastCrosshairPoint.x >= 0 && lastCrosshairPoint.x <= plotRight) {
+      if (
+        lastCrosshairPoint &&
+        (!snapInfo || snapInfo.source !== "keyboard") &&
+        lastCrosshairPoint.x >= 0 &&
+        lastCrosshairPoint.x <= plotRight
+      ) {
         const cx = Math.round(lastCrosshairPoint.x) + 0.5;
         ctx.strokeStyle = "rgba(56, 189, 248, 0.4)";
         ctx.lineWidth = 1;
@@ -965,9 +1023,8 @@
         ctx.lineTo(cx, plotBottom);
         ctx.stroke();
       }
-      const pointerY = lastCrosshairPoint.y;
-      if (pointerY >= 0 && pointerY <= plotBottom) {
-        const lineY = snapInfo ? snapInfo.y : pointerY;
+      const lineY = snapInfo ? snapInfo.y : lastCrosshairPoint ? lastCrosshairPoint.y : null;
+      if (lineY != null && lineY >= 0 && lineY <= plotBottom) {
         const cy = Math.round(lineY) + 0.5;
         ctx.strokeStyle = snapInfo
           ? "rgba(56, 189, 248, 0.75)"
@@ -981,14 +1038,15 @@
 
       if (hasSelectedProfile) {
         let labelPrice = null;
-        let labelY = pointerY;
+        let labelY = lineY;
         if (snapInfo) {
           labelPrice = snapInfo.bin.mid;
           labelY = snapInfo.y;
-        } else if (pointerY >= 0 && pointerY <= plotBottom) {
-          labelPrice = candleSeries.coordinateToPrice(pointerY);
+        } else if (lastCrosshairPoint && lastCrosshairPoint.y >= 0 && lastCrosshairPoint.y <= plotBottom) {
+          labelPrice = candleSeries.coordinateToPrice(lastCrosshairPoint.y);
+          labelY = lastCrosshairPoint.y;
         }
-        if (labelPrice != null && Number.isFinite(labelPrice)) {
+        if (labelPrice != null && Number.isFinite(labelPrice) && labelY != null) {
           drawPriceAxisLabel(ctx, {
             plotRight,
             width,
@@ -1794,6 +1852,19 @@
       hideNoteMenu();
       hideNotePreview();
       clearBarSelection(true);
+      return;
+    }
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      !event.isComposing &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !isTextEditable(document.activeElement)
+    ) {
+      const delta = event.key === "ArrowUp" ? 1 : -1;
+      if (stepSelectedVapBin(delta)) event.preventDefault();
     }
   });
 
@@ -1927,9 +1998,19 @@
   });
   chart.subscribeCrosshairMove((param) => {
     const hasCrosshair = !!(param && param.time && param.point);
-    lastCrosshairPoint = hasCrosshair
+    const prevPoint = lastCrosshairPoint;
+    const nextPoint = hasCrosshair
       ? { x: param.point.x, y: param.point.y }
       : null;
+    const pointerMoved =
+      !!nextPoint &&
+      (!prevPoint ||
+        Math.abs(nextPoint.x - prevPoint.x) > 0.5 ||
+        Math.abs(nextPoint.y - prevPoint.y) > 0.5);
+    if (pointerMoved && state.selectedVapBinIdx != null) {
+      state.selectedVapBinIdx = null;
+    }
+    lastCrosshairPoint = nextPoint;
     if (state.selectedBarTime != null) scheduleVapRedraw();
     if (!hasCrosshair) {
       setLegendInspecting(false);
