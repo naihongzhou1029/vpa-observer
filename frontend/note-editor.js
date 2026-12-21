@@ -447,7 +447,7 @@ const noteTheme = EditorView.theme(
     ".cm-scroller": {
       fontFamily:
         '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", sans-serif',
-      fontSize: "20px",
+      fontSize: "16px",
       lineHeight: "1.75",
       overflow: "auto",
     },

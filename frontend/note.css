@@ -452,7 +452,7 @@ textarea {
 
 .note-editor.is-source .cm-scroller {
   font-family: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
-  font-size: 19px;
+  font-size: 15.2px;
   line-height: 1.8;
 }
 
@@ -476,7 +476,7 @@ textarea {
   background: var(--bg-main);
   color: var(--text-primary);
   font-family: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
-  font-size: 19px;
+  font-size: 15.2px;
   line-height: 1.8;
   tab-size: 2;
 }
@@ -484,7 +484,7 @@ textarea {
 /* ---------- chart pane ---------- */
 
 .note-chart-pane {
-  flex: 0 0 60%;
+  flex: 0 0 72%;
   max-width: none;
   min-width: 420px;
   min-height: 0;
@@ -511,7 +511,7 @@ textarea {
 .note-chart-title {
   flex-shrink: 0;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 13.8px;
 }
 
 .note-tf-group {
@@ -535,7 +535,7 @@ textarea {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 13.8px;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -561,7 +561,7 @@ textarea {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 16.8px;
   line-height: 1;
   cursor: pointer;
 }
@@ -601,6 +601,75 @@ textarea {
   pointer-events: none;
 }
 
+.note-chart-stars {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.note-chart-star {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  transform: translate(-50%, 0);
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #fbbf24;
+  font-size: 18px;
+  line-height: 1;
+  text-shadow: 0 0 7px rgba(0, 0, 0, 0.95), 0 1px 2px rgba(0, 0, 0, 0.95);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease, transform 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.note-chart-star:hover,
+.note-chart-star:focus-visible {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.18);
+  transform: translate(-50%, -1px) scale(1.16);
+  outline: none;
+}
+
+.note-chart-star.is-current {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  box-shadow: inset 0 0 0 1.5px rgba(251, 191, 36, 0.75);
+}
+
+.note-chart-star.is-hidden {
+  display: none;
+}
+
+.note-chart-star-glyph {
+  line-height: 1;
+}
+
+.note-chart-star-count {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #1f1300;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+  text-shadow: none;
+}
+
 .note-chart-legend {
   position: absolute;
   top: 8px;
@@ -612,7 +681,7 @@ textarea {
   border: 1px solid rgba(36, 48, 71, 0.8);
   border-radius: 7px;
   background: rgba(11, 15, 23, 0.82);
-  font-size: 11.5px;
+  font-size: 13.8px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
@@ -626,13 +695,13 @@ textarea {
 }
 
 .nc-symbol {
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 700;
   color: #f9fafb;
 }
 
 .nc-name {
-  font-size: 11.5px;
+  font-size: 13.8px;
   color: var(--text-secondary);
   max-width: 180px;
   overflow: hidden;
@@ -645,12 +714,12 @@ textarea {
   border-radius: 3px;
   background: var(--accent-dim);
   color: var(--accent);
-  font-size: 10.5px;
+  font-size: 12.6px;
 }
 
 .nc-time {
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 12.6px;
 }
 
 .nc-legend-ohlc,
@@ -708,7 +777,7 @@ textarea {
   border-radius: 6px;
   background: rgba(11, 15, 23, 0.8);
   color: var(--text-secondary);
-  font-size: 10.5px;
+  font-size: 12.6px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -743,7 +812,7 @@ textarea {
   border: 1px solid var(--border);
   background: rgba(17, 24, 39, 0.94);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 13.8px;
   text-align: center;
 }
 
@@ -762,7 +831,7 @@ textarea {
 
 .note-chart-hint {
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 12.6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -990,7 +1059,7 @@ textarea {
     justify-content: space-between;
   }
   .note-fallback {
-    font-size: 18px;
+    font-size: 14.4px;
     padding: 16px;
   }
   .note-chart-pane {
@@ -1017,11 +1086,16 @@ textarea {
   .note-chart-legend {
     max-width: calc(100% - 16px);
   }
+  .note-chart-star {
+    width: 34px;
+    height: 34px;
+    font-size: 20px;
+  }
   .note-chart-readout {
     top: auto;
     bottom: 38px;
     right: 12px;
-    font-size: 10px;
+    font-size: 12px;
   }
   .note-chart-foot {
     display: none;

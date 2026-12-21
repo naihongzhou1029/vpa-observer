@@ -43,6 +43,37 @@ function localDateKey(tsSec, market) {
   return `${pick("year")}-${pick("month")}-${pick("day")}`;
 }
 
+const noteDateLabelFormatter = new Intl.DateTimeFormat("zh-TW", {
+  timeZone: "UTC",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  weekday: "short",
+});
+
+function formatNoteDate(dateStr) {
+  if (!dateStr) return "";
+  const [year, month, day] = String(dateStr).split("-").map(Number);
+  return noteDateLabelFormatter.format(new Date(Date.UTC(year, month - 1, day, 12)));
+}
+
+function isoWeekKey(dateStr) {
+  const [year, month, day] = String(dateStr || "").split("-").map(Number);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  const weekday = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - weekday);
+  const isoYear = dt.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const week = Math.ceil(((dt - yearStart) / 86400000 + 1) / 7);
+  return `${isoYear}-W${String(week).padStart(2, "0")}`;
+}
+
+function notePeriodKey(dateStr, interval) {
+  if (interval === "1w") return isoWeekKey(dateStr);
+  if (interval === "1mo") return String(dateStr || "").slice(0, 7);
+  return dateStr;
+}
+
 function formatTimestamp(tsSec, interval, market) {
   const dt = new Date(tsSec * 1000);
   const tz = TZ_BY_MARKET[market] || TZ_BY_MARKET.US;
@@ -198,7 +229,15 @@ function compactVapBins() {
   return 40;
 }
 
-export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, statusEl }) {
+export function createNoteChart({
+  container,
+  vapCanvas,
+  legendEl,
+  readoutEl,
+  statusEl,
+  starsEl,
+  onNoteStarSelect,
+}) {
   const vapCtx = vapCanvas.getContext("2d");
   const state = {
     symbol: "",
@@ -218,13 +257,16 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     selectedVapLoading: false,
     selectedVapSeq: 0,
     selectedVapBinIdx: null,
+    notes: [],
+    noteStarItems: [],
+    noteStarRaf: null,
   };
 
   const chart = window.LightweightCharts.createChart(container, {
     layout: {
       background: { type: "solid", color: "#0b0f17" },
       textColor: "#9ca3af",
-      fontSize: 12,
+      fontSize: 14.4,
     },
     grid: {
       vertLines: { color: "rgba(36, 48, 71, 0.45)" },
@@ -283,6 +325,181 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
   function scheduleVap() {
     if (vapRaf) cancelAnimationFrame(vapRaf);
     vapRaf = requestAnimationFrame(drawVap);
+  }
+
+  // ---------------- 投資筆記星號：與主看盤頁相同，點擊後在左側切換筆記 ----------------
+  function clearNoteStars() {
+    state.noteStarItems = [];
+    if (starsEl) starsEl.innerHTML = "";
+  }
+
+  function refreshNoteStarCurrent() {
+    for (const item of state.noteStarItems) {
+      const isCurrent = item.metas.some((meta) => meta.date === state.noteDate);
+      item.el.classList.toggle("is-current", isCurrent);
+      if (isCurrent) item.el.setAttribute("aria-current", "true");
+      else item.el.removeAttribute("aria-current");
+    }
+  }
+
+  function buildNoteStars() {
+    clearNoteStars();
+    if (!starsEl || !state.notes.length || !state.bars.length) return;
+
+    const interval = state.interval;
+    const groups = new Map();
+    const addMeta = (idx, meta) => {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.bars.length) return;
+      let group = groups.get(idx);
+      if (!group) {
+        group = { idx, metas: [] };
+        groups.set(idx, group);
+      }
+      group.metas.push(meta);
+    };
+
+    if (interval === "1w" || interval === "1mo") {
+      const barKeyToIdx = new Map();
+      state.bars.forEach((bar, idx) => {
+        barKeyToIdx.set(
+          notePeriodKey(localDateKey(bar.time, state.market), interval),
+          idx
+        );
+      });
+      for (const meta of state.notes) {
+        addMeta(barKeyToIdx.get(notePeriodKey(meta.date, interval)), meta);
+      }
+    } else {
+      const dateToIdx = new Map();
+      state.bars.forEach((bar, idx) => {
+        dateToIdx.set(localDateKey(bar.time, state.market), idx);
+      });
+      for (const meta of state.notes) {
+        addMeta(dateToIdx.get(meta.date), meta);
+      }
+    }
+
+    for (const group of groups.values()) {
+      const metas = group.metas
+        .slice()
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      const latest = metas[metas.length - 1];
+      if (!latest) continue;
+
+      const starEl = document.createElement("button");
+      starEl.type = "button";
+      starEl.className = "note-chart-star";
+      starEl.dataset.date = latest.date;
+      starEl.dataset.idx = String(group.idx);
+      starEl.title =
+        metas.length > 1
+          ? `${formatNoteDate(metas[0].date)} 起共 ${metas.length} 篇投資筆記，點擊切換`
+          : `${formatNoteDate(latest.date)} 投資筆記，點擊切換`;
+      starEl.setAttribute(
+        "aria-label",
+        `${formatNoteDate(latest.date)} 投資筆記，${metas.length} 篇，點擊切換到這篇筆記`
+      );
+
+      const glyph = document.createElement("span");
+      glyph.className = "note-chart-star-glyph";
+      glyph.textContent = "★";
+      glyph.setAttribute("aria-hidden", "true");
+      starEl.append(glyph);
+
+      if (metas.length > 1) {
+        const count = document.createElement("span");
+        count.className = "note-chart-star-count";
+        count.textContent = String(metas.length);
+        count.setAttribute("aria-hidden", "true");
+        starEl.append(count);
+      }
+
+      // Keep the chart's own click / tap handling (single-bar VAP) out of a
+      // star tap: stop the pointer events here, then report the selection.
+      starEl.addEventListener("pointerdown", (event) => event.stopPropagation());
+      starEl.addEventListener("pointerup", (event) => event.stopPropagation());
+      starEl.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const bar = state.bars[group.idx];
+        if (bar) {
+          state.focusBar = bar;
+          updateLegend(bar);
+        }
+        if (typeof onNoteStarSelect === "function") {
+          onNoteStarSelect(latest.date, metas);
+        }
+      });
+
+      starsEl.append(starEl);
+      state.noteStarItems.push({ el: starEl, idx: group.idx, metas });
+    }
+    refreshNoteStarCurrent();
+    scheduleNoteStarLayout();
+  }
+
+  function positionNoteStars() {
+    if (!starsEl || !state.noteStarItems.length) return;
+    const width = container.clientWidth;
+    const priceScaleWidth = chart.priceScale("right").width() || 0;
+    const plotRight = Math.max(0, width - priceScaleWidth);
+    const placements = [];
+
+    for (const item of state.noteStarItems) {
+      const bar = state.bars[item.idx];
+      if (!bar) {
+        item.el.classList.add("is-hidden");
+        continue;
+      }
+      const x = chart.timeScale().timeToCoordinate(bar.time);
+      const y = candleSeries.priceToCoordinate(bar.low);
+      if (x == null || y == null || x < -14 || x > plotRight + 14) {
+        item.el.classList.add("is-hidden");
+        continue;
+      }
+      placements.push({ item, x, top: y + 14 });
+    }
+
+    // Same staggering as the main chart: neighbouring notes stay clickable
+    // even when their bars are only a few pixels apart when zoomed out.
+    placements.sort((a, b) => a.x - b.x || a.top - b.top);
+    const coarse =
+      (typeof window.matchMedia === "function" &&
+        window.matchMedia("(pointer: coarse)").matches) ||
+      window.innerWidth <= 900;
+    const step = coarse ? 34 : 24;
+    const placed = [];
+    for (const placement of placements) {
+      let top = placement.top;
+      let guard = 0;
+      while (
+        guard < 6 &&
+        placed.some(
+          (other) =>
+            Math.abs(other.x - placement.x) < 18 &&
+            Math.abs(other.top - top) < step - 1
+        )
+      ) {
+        top += step;
+        guard += 1;
+      }
+      if (guard >= 6) {
+        placement.item.el.classList.add("is-hidden");
+        continue;
+      }
+      placement.item.el.classList.remove("is-hidden");
+      placement.item.el.style.left = `${Math.round(placement.x)}px`;
+      placement.item.el.style.top = `${Math.round(top)}px`;
+      placed.push({ x: placement.x, top });
+    }
+  }
+
+  function scheduleNoteStarLayout() {
+    if (state.noteStarRaf) return;
+    state.noteStarRaf = requestAnimationFrame(() => {
+      state.noteStarRaf = null;
+      positionNoteStars();
+    });
   }
 
   // ---------------- 單根 K 棒分價量：高亮、快取與查詢 ----------------
@@ -507,7 +724,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     ctx.closePath();
     ctx.fill();
     ctx.fillStyle = "#f8fafc";
-    ctx.font = `400 ${Math.max(11, fontSize)}px -apple-system, "Trebuchet MS", Roboto, Ubuntu, sans-serif`;
+    ctx.font = `400 ${Math.max(13.2, fontSize)}px -apple-system, "Trebuchet MS", Roboto, Ubuntu, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(formatPrice(price), plotRight + axisW / 2, labelY + labelH / 2 + 0.5);
@@ -722,7 +939,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
             y: labelY,
             price: labelPrice,
             height: plotBottom,
-            fontSize: 12,
+            fontSize: 14.4,
           });
         }
       }
@@ -850,7 +1067,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
         vapCtx.lineTo(plotRight, yPoc);
         vapCtx.stroke();
         vapCtx.fillStyle = "#f59e0b";
-        vapCtx.font = `${compact ? "600 10px" : "600 11px"} -apple-system, sans-serif`;
+        vapCtx.font = `${compact ? "600 12px" : "600 13.2px"} -apple-system, sans-serif`;
         vapCtx.textAlign = "right";
         vapCtx.fillText(`POC ${formatPrice(vap.pocPrice)}`, plotRight - 8, yPoc - 5);
       }
@@ -991,6 +1208,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
       state.lastBar = null;
       updateLegend(null);
     }
+    buildNoteStars();
     scheduleVap();
   }
 
@@ -1047,6 +1265,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
       state.name = data.name || "";
       state.market = data.market || state.market;
       state.bars = data.bars || [];
+      if (Array.isArray(data.notes)) state.notes = data.notes;
       state.markers = data.vpa_markers || [];
       state.barMap = new Map(state.bars.map((bar) => [bar.time, bar]));
       chart.applyOptions({
@@ -1074,7 +1293,10 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     }
   }
 
-  chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleVap);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+    scheduleVap();
+    scheduleNoteStarLayout();
+  });
   chart.subscribeCrosshairMove((param) => {
     const hasCrosshair = !!(param && param.time && param.point);
     const prevPoint = lastCrosshairPoint;
@@ -1190,6 +1412,7 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
       height: container.clientHeight,
     });
     scheduleVap();
+    scheduleNoteStarLayout();
   });
   resizeObserver.observe(container);
 
@@ -1198,12 +1421,24 @@ export function createNoteChart({ container, vapCanvas, legendEl, readoutEl, sta
     chart,
     getState: () => state,
     clearSelection: () => clearBarSelection(true),
+    setNotes(notes) {
+      state.notes = Array.isArray(notes) ? notes : [];
+      buildNoteStars();
+    },
+    setNoteDate(dateKey) {
+      state.noteDate = dateKey || "";
+      refreshNoteStarCurrent();
+    },
+    refreshNoteStars() {
+      buildNoteStars();
+    },
     resize() {
       chart.applyOptions({
         width: container.clientWidth,
         height: container.clientHeight,
       });
       scheduleVap();
+      scheduleNoteStarLayout();
     },
   };
 }

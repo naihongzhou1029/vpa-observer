@@ -5,14 +5,14 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261220a";
+  const VERSION = "20261221c";
   const CHART_PREF_KEY = "vpa-note-chart";
   const MODE_PREF_KEY = "vpa-note-mode";
   const MOBILE_QUERY = "(max-width: 900px)";
 
   const params = new URLSearchParams(window.location.search);
   const symbol = (params.get("symbol") || "").trim().toUpperCase();
-  const date = (params.get("date") || "").trim();
+  let date = (params.get("date") || "").trim();
   const market = params.get("market") === "US" ? "US" : "TW";
   const nameParam = (params.get("name") || "").trim().slice(0, 80);
 
@@ -42,6 +42,7 @@
     chartPane: document.getElementById("note-chart-pane"),
     chartTogglePane: document.getElementById("note-chart-close"),
     chartEl: document.getElementById("note-chart"),
+    chartStars: document.getElementById("note-chart-stars"),
     chartLegend: document.getElementById("note-chart-legend"),
     chartReadout: document.getElementById("note-chart-readout"),
     chartStatus: document.getElementById("note-chart-status"),
@@ -69,8 +70,9 @@
   let toastTimer = null;
   let notesChannel = null;
   let chartResizeTimer = null;
+  let noteSwitchSeq = 0;
 
-  const saveUrl = `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(
+  let saveUrl = `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(
     date
   )}`;
 
@@ -329,6 +331,12 @@
       updateHeader();
       updateDateSelect(data.notes);
       updateStatsNow();
+      if (chartApi && typeof chartApi.setNotes === "function") {
+        chartApi.setNotes(data.notes || []);
+      }
+      if (chartApi && typeof chartApi.setNoteDate === "function") {
+        chartApi.setNoteDate(date);
+      }
       if (dirty || pendingSave) {
         setStatus("dirty", "等待儲存…");
         clearTimeout(saveTimer);
@@ -396,11 +404,97 @@
       updateHeader();
       updateDateSelect(data.notes || []);
       updateStatsNow();
+      if (chartApi && typeof chartApi.setNotes === "function") {
+        chartApi.setNotes(data.notes || []);
+      }
       setStatus("saved", "已載入最新版本");
       showToast("已載入最新版本");
     } catch (err) {
       showToast(`載入失敗：${err.message}`);
     }
+  }
+
+  // Wait for any in-flight autosave, then save the current note if needed.
+  // Returns false when switching must be aborted (conflict or unsaved edits).
+  async function ensureCurrentNoteSaved() {
+    if (conflict) return false;
+    const deadline = Date.now() + 3000;
+    while (saving && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (conflict) return false;
+    if (dirty) {
+      const ok = await saveNow("navigate");
+      if (!ok || dirty || saving || conflict) return false;
+    }
+    return !dirty && !saving && !conflict;
+  }
+
+  // In-place note switch used by the chart stars: save the open note, load
+  // the target date into the left editor, and only then move `date` over so a
+  // failed load leaves the current note (and its save URL) untouched.
+  async function switchNoteDate(targetDate) {
+    if (!isValidDate(targetDate) || targetDate === date) return false;
+    if (!loaded) {
+      showToast("筆記載入中，請稍候再切換");
+      return false;
+    }
+    const seq = ++noteSwitchSeq;
+    if (conflict) {
+      showToast("請先解決版本衝突，再切換筆記");
+      return false;
+    }
+    if (dirty || saving) {
+      const saved = await ensureCurrentNoteSaved();
+      if (seq !== noteSwitchSeq) return false;
+      if (!saved) {
+        showToast("目前內容尚未儲存，已取消切換");
+        return false;
+      }
+    }
+
+    const targetUrl = `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(
+      targetDate
+    )}`;
+    let fresh;
+    try {
+      fresh = await apiFetch(targetUrl);
+    } catch (err) {
+      if (seq === noteSwitchSeq) {
+        showToast(`載入 ${formatDateLabel(targetDate)} 筆記失敗：${err.message}`);
+      }
+      return false;
+    }
+    if (seq !== noteSwitchSeq) return false;
+    // Typed while the target was loading: keep the edits, abort the switch.
+    if (dirty || saving || conflict) {
+      showToast("目前內容尚未儲存，已取消切換");
+      return false;
+    }
+
+    date = targetDate;
+    saveUrl = targetUrl;
+    data = fresh;
+    revision = fresh.revision || "";
+    lastSaved = fresh.content || "";
+    dirty = false;
+    setEditorValue(fresh.content || "");
+    updateHeader();
+    updateDateSelect(data.notes || []);
+    updateStatsNow();
+    setStatus(
+      "saved",
+      data.exists ? "已載入，可直接編輯" : "尚未新增內容，開始輸入即建立"
+    );
+    window.history.replaceState(null, "", editorUrlFor(targetDate));
+    if (chartApi && typeof chartApi.setNoteDate === "function") {
+      chartApi.setNoteDate(date);
+    }
+    if (chartApi && typeof chartApi.setNotes === "function") {
+      chartApi.setNotes(data.notes || []);
+    }
+    if (isMobileLayout()) closeChartOverlay();
+    return true;
   }
 
   function insertIntoFallback(text) {
@@ -694,6 +788,8 @@
         legendEl: el.chartLegend,
         readoutEl: el.chartReadout,
         statusEl: el.chartStatus,
+        starsEl: el.chartStars,
+        onNoteStarSelect: (targetDate) => switchNoteDate(targetDate),
       });
       const collapsed = readPref(CHART_PREF_KEY) === "0";
       setChartCollapsed(collapsed && !isMobileLayout(), false);
