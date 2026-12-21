@@ -10,7 +10,7 @@
   <title>投資筆記 · VPA-Observer</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/note.css?v=20261221c" />
+  <link rel="stylesheet" href="/static/note.css?v=20261221e" />
   <script type="importmap">
     {
       "imports": {
@@ -118,7 +118,7 @@
         <div id="note-chart-status" class="note-chart-status hidden"></div>
       </div>
       <div class="note-chart-foot">
-        <span class="note-chart-hint">拖曳平移 · 滾輪或雙指縮放 · 點擊 K 棒看單根分價量</span>
+        <span class="note-chart-hint">拖曳平移 · 滾輪或雙指縮放 · 點擊 K 棒看單根分價量 · 右鍵 K 棒編輯／刪除投資筆記</span>
       </div>
     </aside>
   </main>
@@ -128,9 +128,19 @@
     <span id="note-stats" class="note-stats"></span>
   </footer>
 
+  <div id="note-chart-menu-backdrop" class="note-chart-menu-backdrop hidden"></div>
+  <div id="note-chart-menu" class="note-chart-menu hidden" role="menu" aria-label="投資筆記選單">
+    <div class="note-chart-menu-head">
+      <div id="note-chart-menu-title" class="note-chart-menu-title">--</div>
+      <div id="note-chart-menu-sub" class="note-chart-menu-sub"></div>
+    </div>
+    <button type="button" id="note-chart-menu-edit" class="note-chart-menu-item" role="menuitem">✎ 編輯投資筆記</button>
+    <button type="button" id="note-chart-menu-delete" class="note-chart-menu-item danger" role="menuitem">🗑 刪除投資筆記</button>
+  </div>
+
   <div id="note-toast" class="note-toast hidden"></div>
 
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="/static/note.js?v=20261221c"></script>
+  <script type="module" src="/static/note.js?v=20261221e"></script>
 </body>
 </html>

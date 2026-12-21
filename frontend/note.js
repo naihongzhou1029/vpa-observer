@@ -5,7 +5,7 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261221c";
+  const VERSION = "20261221e";
   const CHART_PREF_KEY = "vpa-note-chart";
   const MODE_PREF_KEY = "vpa-note-mode";
   const MOBILE_QUERY = "(max-width: 900px)";
@@ -48,6 +48,12 @@
     chartStatus: document.getElementById("note-chart-status"),
     chartSync: document.getElementById("note-chart-sync"),
     tfGroup: document.getElementById("note-tf-group"),
+    chartMenu: document.getElementById("note-chart-menu"),
+    chartMenuBackdrop: document.getElementById("note-chart-menu-backdrop"),
+    chartMenuTitle: document.getElementById("note-chart-menu-title"),
+    chartMenuSub: document.getElementById("note-chart-menu-sub"),
+    chartMenuEdit: document.getElementById("note-chart-menu-edit"),
+    chartMenuDelete: document.getElementById("note-chart-menu-delete"),
   };
 
   let editorApi = null;
@@ -71,6 +77,7 @@
   let notesChannel = null;
   let chartResizeTimer = null;
   let noteSwitchSeq = 0;
+  let noteMenuTarget = null;
 
   let saveUrl = `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(
     date
@@ -257,12 +264,12 @@
     }, AUTOSAVE_DELAY);
   }
 
-  function broadcast(action) {
+  function broadcast(action, targetDate = date) {
     try {
       if (!notesChannel) notesChannel = new BroadcastChannel("vpa-notes");
       notesChannel.postMessage({
         symbol,
-        date,
+        date: targetDate,
         action,
         at: Date.now(),
       });
@@ -495,6 +502,240 @@
     }
     if (isMobileLayout()) closeChartOverlay();
     return true;
+  }
+
+  // ---------------- 線圖右鍵選單：編輯／刪除該 K 棒日期的投資筆記 ----------------
+  function focusEditor() {
+    if (usingFallback) el.fallback.focus();
+    else if (editorApi) editorApi.focus();
+  }
+
+  function hideNoteChartMenu() {
+    if (!el.chartMenu) return;
+    el.chartMenu.classList.add("hidden");
+    el.chartMenuBackdrop.classList.add("hidden");
+    noteMenuTarget = null;
+    if (el.chartMenu.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+  }
+
+  function openNoteChartMenu(clientX, clientY, target) {
+    if (!el.chartMenu || !target || !isValidDate(target.date)) return false;
+    // Snapshot primitives only: the chart's note list may refresh while the
+    // menu is open, and the actions below re-check against live state.
+    noteMenuTarget = {
+      date: target.date,
+      barDate: target.barDate || target.date,
+      interval: target.interval || chartInterval,
+      metaDate: target.meta ? target.meta.date : null,
+      metaTitle: (target.meta && target.meta.title) || "",
+      metaCount: Array.isArray(target.metas)
+        ? target.metas.length
+        : target.meta
+          ? 1
+          : 0,
+    };
+    const metaExists = !!noteMenuTarget.metaDate;
+
+    el.chartMenuTitle.textContent = formatDateLabel(noteMenuTarget.date);
+    const bits = [symbol];
+    if (noteMenuTarget.metaTitle) bits.push(noteMenuTarget.metaTitle);
+    if (noteMenuTarget.date === date) {
+      bits.push("目前開啟中");
+    } else if (!metaExists) {
+      bits.push("尚無筆記，編輯即新增");
+    } else if (noteMenuTarget.metaCount > 1) {
+      const unit = noteMenuTarget.interval === "1mo" ? "月" : "週";
+      bits.push(`此${unit}共 ${noteMenuTarget.metaCount} 篇，將操作最新一篇`);
+    } else {
+      bits.push("已有筆記");
+    }
+    el.chartMenuSub.textContent = bits.join(" · ");
+    el.chartMenuEdit.disabled = false;
+    el.chartMenuDelete.disabled = !metaExists;
+
+    el.chartMenu.classList.remove("hidden");
+    el.chartMenuBackdrop.classList.remove("hidden");
+    el.chartMenu.style.visibility = "hidden";
+    el.chartMenu.style.left = "0px";
+    el.chartMenu.style.top = "0px";
+
+    const width = el.chartMenu.offsetWidth;
+    const height = el.chartMenu.offsetHeight;
+    const gap = 6;
+    let left = clientX + gap;
+    let top = clientY + gap;
+    if (left + width > window.innerWidth - 8) left = clientX - width - gap;
+    if (top + height > window.innerHeight - 8) top = clientY - height - gap;
+    left = Math.max(8, Math.min(window.innerWidth - width - 8, left));
+    top = Math.max(8, Math.min(window.innerHeight - height - 8, top));
+    el.chartMenu.style.left = `${Math.round(left)}px`;
+    el.chartMenu.style.top = `${Math.round(top)}px`;
+    el.chartMenu.style.visibility = "";
+    setTimeout(() => el.chartMenuEdit.focus(), 0);
+    return true;
+  }
+
+  async function editNoteChartTarget() {
+    const target = noteMenuTarget;
+    if (!target) return;
+    hideNoteChartMenu();
+    if (!loaded) {
+      showToast("筆記載入中，請稍候再試");
+      return;
+    }
+    if (target.date === date) {
+      if (isMobileLayout()) closeChartOverlay();
+      focusEditor();
+      return;
+    }
+    await switchNoteDate(target.date);
+  }
+
+  async function deleteNoteChartTarget() {
+    const target = noteMenuTarget;
+    if (!target || !target.metaDate) return;
+    if (!loaded) {
+      showToast("筆記載入中，請稍候再試");
+      return;
+    }
+    const label = `${symbol} ${formatDateLabel(target.date)}`;
+    if (!window.confirm(`確定刪除 ${label} 的投資筆記？\n此動作無法復原。`)) return;
+    hideNoteChartMenu();
+    if (conflict) {
+      showToast("請先解決版本衝突，再刪除筆記");
+      return;
+    }
+    if (dirty || saving) {
+      const saved = await ensureCurrentNoteSaved();
+      if (!saved) {
+        showToast("目前內容尚未儲存，已取消刪除");
+        return;
+      }
+    }
+    const deletingCurrent = target.date === date;
+    try {
+      const res = await apiFetch(
+        `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(target.date)}`,
+        { method: "DELETE" }
+      );
+      if (!res.deleted) {
+        if (deletingCurrent) {
+          await reloadLatestSection();
+        } else {
+          if (data) data = Object.assign({}, data, { notes: res.notes || [] });
+          updateDateSelect(res.notes || []);
+          if (chartApi && typeof chartApi.setNotes === "function") {
+            chartApi.setNotes(res.notes || []);
+          }
+        }
+        showToast("找不到該日筆記，已重新整理");
+        return;
+      }
+
+      const notes = res.notes || [];
+      if (!deletingCurrent) {
+        if (data) {
+          data = Object.assign({}, data, {
+            notes,
+            updated_at: res.updated_at,
+            file_size: res.file_size || 0,
+          });
+        }
+        updateDateSelect(notes);
+        if (chartApi && typeof chartApi.setNotes === "function") {
+          chartApi.setNotes(notes);
+        }
+      } else {
+        // Clear the editor synchronously before any await, so a pending
+        // autosave cannot recreate the just-deleted note. Then reload the
+        // empty section to pick up its (empty) revision.
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        revision = "";
+        lastSaved = "";
+        dirty = false;
+        setEditorValue("");
+        let fresh = null;
+        try {
+          fresh = await apiFetch(saveUrl);
+        } catch (_) {
+          fresh = null;
+        }
+        if (fresh && date === target.date) {
+          const keptTyping =
+            dirty ||
+            saving ||
+            conflict ||
+            getContent() !== (fresh.content || "");
+          data = Object.assign({}, data, fresh);
+          if (!keptTyping) {
+            revision = fresh.revision || "";
+            lastSaved = fresh.content || "";
+            updateHeader();
+            updateStatsNow();
+            setStatus(
+              "saved",
+              fresh.exists ? "已載入，可直接編輯" : "尚未新增內容，開始輸入即建立"
+            );
+          } else {
+            updateHeader();
+          }
+          updateDateSelect(fresh.notes || notes);
+          if (chartApi && typeof chartApi.setNotes === "function") {
+            chartApi.setNotes(fresh.notes || notes);
+          }
+          if (chartApi && typeof chartApi.setNoteDate === "function") {
+            chartApi.setNoteDate(date);
+          }
+        } else {
+          data = Object.assign({}, data, {
+            exists: false,
+            content: "",
+            title: "",
+            notes,
+            updated_at: res.updated_at,
+            file_size: res.file_size || 0,
+          });
+          updateHeader();
+          updateDateSelect(notes);
+          updateStatsNow();
+          setStatus("saved", "尚未新增內容，開始輸入即建立");
+          if (chartApi && typeof chartApi.setNotes === "function") {
+            chartApi.setNotes(notes);
+          }
+          if (chartApi && typeof chartApi.setNoteDate === "function") {
+            chartApi.setNoteDate(date);
+          }
+        }
+      }
+      broadcast("delete", target.date);
+      showToast(`已刪除 ${label} 的投資筆記`);
+    } catch (err) {
+      showToast(`刪除筆記失敗：${err.message}`);
+    }
+  }
+
+  function setupNoteChartMenu() {
+    if (!el.chartMenu) return;
+    el.chartMenuEdit.addEventListener("click", () => {
+      editNoteChartTarget();
+    });
+    el.chartMenuDelete.addEventListener("click", () => {
+      deleteNoteChartTarget();
+    });
+    el.chartMenuBackdrop.addEventListener("click", hideNoteChartMenu);
+    el.chartMenuBackdrop.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      hideNoteChartMenu();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideNoteChartMenu();
+    });
+    window.addEventListener("resize", hideNoteChartMenu);
   }
 
   function insertIntoFallback(text) {
@@ -754,6 +995,7 @@
 
   async function loadChartData(interval = chartInterval) {
     if (!chartApi || chartLoading) return;
+    hideNoteChartMenu();
     chartLoading = true;
     try {
       const ok = await chartApi.load(symbol, interval, date);
@@ -790,6 +1032,8 @@
         statusEl: el.chartStatus,
         starsEl: el.chartStars,
         onNoteStarSelect: (targetDate) => switchNoteDate(targetDate),
+        onNoteContextMenu: (clientX, clientY, target) =>
+          openNoteChartMenu(clientX, clientY, target),
       });
       const collapsed = readPref(CHART_PREF_KEY) === "0";
       setChartCollapsed(collapsed && !isMobileLayout(), false);
@@ -977,6 +1221,7 @@
 
     setupChartControls();
     setupToolbar();
+    setupNoteChartMenu();
     initChart();
 
     setStatus("saving", "載入中…");

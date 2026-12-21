@@ -276,6 +276,7 @@ def api_get_bars(
         "symbol": canonical,
         "market": market,
         "name": display_name or canonical,
+        "last_synced_at": watchlist_item["last_synced_at"] if watchlist_item else None,
         "interval": interval,
         "bars": analysis["bars"],
         "vpa_markers": analysis["markers"],

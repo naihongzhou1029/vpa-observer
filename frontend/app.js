@@ -35,6 +35,7 @@
     markers: [],
     notes: [],
     watchlist: [],
+    lastSyncedAt: null,
     activeTagFilters: new Set(),
     suggestions: [],
     suggestIndex: -1,
@@ -108,6 +109,32 @@
   function setLoading(active, msg = "載入中...") {
     loadingText.textContent = msg;
     loadingOverlay.classList.toggle("hidden", !active);
+  }
+
+  // Top-right sync button: shows the current symbol's last sync time
+  // (backend last_synced_at, updated by manual and scheduled syncs) and
+  // still triggers an immediate sync when clicked.
+  function formatSyncTime(iso) {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())},${pad(
+      d.getHours()
+    )}:${pad(d.getMinutes())}`;
+  }
+
+  function renderSyncButton() {
+    if (!btnSync) return;
+    const item = state.watchlist.find((i) => i.symbol === state.symbol);
+    const iso = state.lastSyncedAt || (item && item.last_synced_at) || null;
+    const text = formatSyncTime(iso);
+    btnSync.textContent = text
+      ? `最後同步時間：${text}`
+      : "最後同步時間：尚未同步";
+    btnSync.title = state.symbol
+      ? `立即同步 ${state.symbol} 最新資料`
+      : "立即同步最新資料";
   }
 
   function getPalette() {
@@ -2226,6 +2253,7 @@
   async function loadWatchlist() {
     const data = await fetchJson("/api/watchlist");
     state.watchlist = data.items || [];
+    renderSyncButton();
     renderWatchlist();
   }
 
@@ -2240,6 +2268,8 @@
       state.symbol = data.symbol;
       state.name = data.name;
       state.market = data.market;
+      state.lastSyncedAt = data.last_synced_at || null;
+      renderSyncButton();
       state.interval = data.interval;
       state.bars = data.bars || [];
       state.markers = data.vpa_markers || [];
@@ -2728,6 +2758,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ symbol: state.symbol, full: false }),
       });
+      // Stamp the button right away; the watchlist/chart reloads below then
+      // overwrite it with the backend's authoritative last_synced_at.
+      state.lastSyncedAt = new Date().toISOString();
+      renderSyncButton();
       showToast(`${state.symbol} 同步完成`);
       await loadWatchlist();
       await loadChart(state.symbol, state.interval);

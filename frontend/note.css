@@ -1010,6 +1010,91 @@ textarea {
   color: #fbbf24;
 }
 
+/* ---------- 線圖右鍵：編輯／刪除投資筆記選單（與主看盤頁相同） ---------- */
+
+.note-chart-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: transparent;
+}
+
+.note-chart-menu {
+  position: fixed;
+  z-index: 76;
+  min-width: 232px;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  background: #111827;
+  border: 1px solid #3b4a63;
+  border-radius: 10px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.66);
+}
+
+.note-chart-menu.hidden,
+.note-chart-menu-backdrop.hidden {
+  display: none;
+}
+
+.note-chart-menu-head {
+  padding: 7px 10px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.note-chart-menu-title {
+  color: #f3f4f6;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.note-chart-menu-sub {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.note-chart-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.note-chart-menu-item:hover,
+.note-chart-menu-item:focus-visible {
+  background: rgba(56, 189, 248, 0.13);
+  color: #7dd3fc;
+  outline: none;
+}
+
+.note-chart-menu-item.danger:hover,
+.note-chart-menu-item.danger:focus-visible {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+}
+
+.note-chart-menu-item:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.note-chart-menu-item:disabled:hover {
+  background: transparent;
+  color: var(--text-primary);
+}
+
 .note-toast {
   position: fixed;
   right: 18px;

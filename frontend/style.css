@@ -295,6 +295,11 @@ button, input, select {
   color: var(--accent);
 }
 
+/* Sync button shows the last sync timestamp; keep digits from jittering. */
+#btn-sync {
+  font-variant-numeric: tabular-nums;
+}
+
 .btn-ghost {
   background: transparent;
 }

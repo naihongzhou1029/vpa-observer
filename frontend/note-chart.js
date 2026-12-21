@@ -74,6 +74,10 @@ function notePeriodKey(dateStr, interval) {
   return dateStr;
 }
 
+function todayDateKey(market) {
+  return localDateKey(Date.now() / 1000, market);
+}
+
 function formatTimestamp(tsSec, interval, market) {
   const dt = new Date(tsSec * 1000);
   const tz = TZ_BY_MARKET[market] || TZ_BY_MARKET.US;
@@ -237,6 +241,7 @@ export function createNoteChart({
   statusEl,
   starsEl,
   onNoteStarSelect,
+  onNoteContextMenu,
 }) {
   const vapCtx = vapCanvas.getContext("2d");
   const state = {
@@ -619,6 +624,64 @@ export function createNoteChart({
     if (idx < 0 || idx >= state.bars.length) return null;
     return idx;
   }
+
+  // Same target resolution as the main chart's right-click note menu:
+  // intraday/daily bars map to their own date, weekly/monthly bars map to
+  // the latest note inside their period (future bars cap at today).
+  function collectNoteTarget(idx) {
+    const bar = state.bars[idx];
+    if (!bar) return null;
+    const barDate = localDateKey(bar.time, state.market);
+
+    if (state.interval === "1w" || state.interval === "1mo") {
+      const periodKey = notePeriodKey(barDate, state.interval);
+      const metas = state.notes
+        .filter((note) => notePeriodKey(note.date, state.interval) === periodKey)
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      let targetDate = barDate;
+      const today = todayDateKey(state.market);
+      if (barDate > today) targetDate = today;
+      if (metas.length) targetDate = metas[metas.length - 1].date;
+      return {
+        idx,
+        barDate,
+        date: targetDate,
+        metas,
+        meta: state.notes.find((note) => note.date === targetDate) || null,
+        interval: state.interval,
+      };
+    }
+
+    const metas = state.notes
+      .filter((note) => note.date === barDate)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    return {
+      idx,
+      barDate,
+      date: barDate,
+      metas,
+      meta: state.notes.find((note) => note.date === barDate) || null,
+      interval: state.interval,
+    };
+  }
+
+  // Right-click a bar to edit/delete that date's note, mirroring the main
+  // chart. Only a real mouse right-click opens the menu: mobile long-press
+  // already drives the crosshair inspection gesture.
+  container.addEventListener("contextmenu", (event) => {
+    if (typeof onNoteContextMenu !== "function") return;
+    const pointerType = event.pointerType;
+    const coarse =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    if (pointerType ? pointerType !== "mouse" : coarse) return;
+    const idx = barIndexAtPoint(event.clientX, event.clientY);
+    if (idx == null) return;
+    const target = collectNoteTarget(idx);
+    if (!target) return;
+    if (onNoteContextMenu(event.clientX, event.clientY, target) === false) return;
+    event.preventDefault();
+  });
 
   function isTextEditable(el) {
     if (!el) return false;
