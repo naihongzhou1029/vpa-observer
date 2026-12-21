@@ -75,6 +75,7 @@ app = FastAPI(title=APP_TITLE, version=APP_VERSION, lifespan=lifespan)
 class WatchlistAddRequest(BaseModel):
     symbol: str
     name: str = ""
+    tags: list[str] = []
 
 
 class WatchlistTagsRequest(BaseModel):
@@ -124,7 +125,7 @@ def api_add_watchlist(req: WatchlistAddRequest) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    item = db.upsert_watchlist_item(symbol, market, name=req.name.strip())
+    item = db.upsert_watchlist_item(symbol, market, name=req.name.strip(), tags=req.tags)
     sync_res = fetcher.fetch_and_store(symbol, full=True)
     updated_item = db.get_watchlist_item(symbol) or item
     return {"item": updated_item, "sync": sync_res}

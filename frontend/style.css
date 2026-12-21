@@ -914,7 +914,7 @@ button, input, select {
   z-index: 10;
 }
 
-/* ============ 投資筆記：星號、預覽、右鍵選單 ============ */
+/* ============ 投資筆記：圖示、預覽、右鍵選單 ============ */
 
 .note-stars {
   position: absolute;
@@ -933,7 +933,7 @@ button, input, select {
   height: 24px;
   transform: translate(-50%, 0);
   color: #fbbf24;
-  font-size: 15px;
+  font-size: 18px;
   line-height: 1;
   text-decoration: none;
   text-shadow: 0 0 7px rgba(0, 0, 0, 0.95), 0 1px 2px rgba(0, 0, 0, 0.95);
@@ -953,6 +953,11 @@ button, input, select {
 
 .note-star.note-star-hidden {
   display: none;
+}
+
+.note-star-glyph {
+  line-height: 1;
+  text-shadow: none;
 }
 
 .note-star-count {
@@ -1261,7 +1266,7 @@ button, input, select {
   .note-star {
     width: 30px;
     height: 30px;
-    font-size: 16px;
+    font-size: 21px;
   }
   .note-menu-item {
     min-height: 44px;

@@ -332,7 +332,7 @@ export function createNoteChart({
     vapRaf = requestAnimationFrame(drawVap);
   }
 
-  // ---------------- 投資筆記星號：與主看盤頁相同，點擊後在左側切換筆記 ----------------
+  // ---------------- 投資筆記圖示：與主看盤頁相同，點擊後在左側切換筆記 ----------------
   function clearNoteStars() {
     state.noteStarItems = [];
     if (starsEl) starsEl.innerHTML = "";
@@ -407,7 +407,7 @@ export function createNoteChart({
 
       const glyph = document.createElement("span");
       glyph.className = "note-chart-star-glyph";
-      glyph.textContent = "★";
+      glyph.textContent = "📝";
       glyph.setAttribute("aria-hidden", "true");
       starEl.append(glyph);
 

@@ -1243,7 +1243,7 @@
     `;
   }
 
-  // ---------------- 投資筆記：星號、Markdown 預覽、右鍵選單 ----------------
+  // ---------------- 投資筆記：圖示、Markdown 預覽、右鍵選單 ----------------
   const NOTE_TZ = { TW: "Asia/Taipei", US: "America/New_York" };
   const noteDateKeyFormatters = new Map();
   const noteDateLabelFormatter = new Intl.DateTimeFormat("zh-TW", {
@@ -1436,7 +1436,7 @@
 
       const glyph = document.createElement("span");
       glyph.className = "note-star-glyph";
-      glyph.textContent = "★";
+      glyph.textContent = "📝";
       starEl.append(glyph);
 
       if (metas.length > 1) {
@@ -2306,6 +2306,22 @@
   // ---------------- Event Handlers ----------------
   const TAG_FILTER_KEY = "vpa-tag-filters";
   const TAG_FILTER_VALUES = new Set(["none", "red", "yellow", "green", "blue"]);
+  const TAG_FILTER_COLORS = ["red", "yellow", "green", "blue"];
+  const TAG_FILTER_LABELS = { red: "紅", yellow: "黃", green: "綠", blue: "藍" };
+
+  // 加入新自選時自動套用目前篩選顏色：篩選有選顏色、沒有選「無」，
+  // 且觀察清單中沒有任何無標籤項目時才套用（多色篩選時全部套上）；
+  // 其餘情況維持無標籤，交由使用者手動選色。
+  function autoTagsForNewWatchlistItem() {
+    if (state.activeTagFilters.has("none")) return [];
+    const colors = TAG_FILTER_COLORS.filter((t) => state.activeTagFilters.has(t));
+    if (!colors.length) return [];
+    const hasUntagged = state.watchlist.some(
+      (i) => !Array.isArray(i.tags) || i.tags.length === 0
+    );
+    if (hasUntagged) return [];
+    return colors;
+  }
 
   function saveTagFilters() {
     try {
@@ -2664,14 +2680,22 @@
       showToast(err.message);
       return;
     }
+    const autoTags = autoTagsForNewWatchlistItem();
     setLoading(true, `正在加入 ${val} 並同步完整週期資料...`);
     try {
       const res = await fetchJson("/api/watchlist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ symbol: val }),
+        body: JSON.stringify(autoTags.length ? { symbol: val, tags: autoTags } : { symbol: val }),
       });
-      showToast(`已加入自選清單: ${res.item.symbol}`);
+      const wasNewItem = !state.watchlist.some((i) => i.symbol === res.item.symbol);
+      const appliedTags = wasNewItem
+        ? autoTags.filter((t) => (res.item.tags || []).includes(t))
+        : [];
+      const tagHint = appliedTags.length
+        ? `，已自動套用「${appliedTags.map((t) => TAG_FILTER_LABELS[t] || t).join("、")}」標籤`
+        : "";
+      showToast(`已加入自選清單: ${res.item.symbol}${tagHint}`);
       await loadWatchlist();
       await loadChart(res.item.symbol, state.interval);
     } catch (err) {

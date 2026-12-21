@@ -622,7 +622,7 @@ textarea {
   border-radius: 50%;
   background: transparent;
   color: #fbbf24;
-  font-size: 18px;
+  font-size: 21px;
   line-height: 1;
   text-shadow: 0 0 7px rgba(0, 0, 0, 0.95), 0 1px 2px rgba(0, 0, 0, 0.95);
   pointer-events: auto;
@@ -651,6 +651,7 @@ textarea {
 
 .note-chart-star-glyph {
   line-height: 1;
+  text-shadow: none;
 }
 
 .note-chart-star-count {
@@ -1174,7 +1175,7 @@ textarea {
   .note-chart-star {
     width: 34px;
     height: 34px;
-    font-size: 20px;
+    font-size: 24px;
   }
   .note-chart-readout {
     top: auto;

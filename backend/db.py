@@ -173,19 +173,27 @@ def get_watchlist_item(symbol: str) -> dict[str, Any] | None:
         return item
 
 
-def upsert_watchlist_item(symbol: str, market: str, name: str = "") -> dict[str, Any]:
-    """Insert or update a watchlist item."""
+def upsert_watchlist_item(
+    symbol: str, market: str, name: str = "", tags: list[str] | None = None
+) -> dict[str, Any]:
+    """Insert or update a watchlist item.
+
+    ``tags`` only seeds a brand-new entry (e.g. the frontend's auto-tag rule
+    for the active color filter); re-adding an existing symbol never clobbers
+    the tags already stored for it.
+    """
     now = utc_now_iso()
+    serialized_tags = _serialize_tags(tags or [])
     with get_conn() as conn:
         conn.execute(
             """
             INSERT INTO watchlist (symbol, market, name, created_at, tags)
-            VALUES (?, ?, ?, ?, '')
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(symbol) DO UPDATE SET
                 market = excluded.market,
                 name = CASE WHEN excluded.name != '' THEN excluded.name ELSE watchlist.name END
             """,
-            (symbol, market, name, now),
+            (symbol, market, name, now, serialized_tags),
         )
     return get_watchlist_item(symbol) or {
         "symbol": symbol,
@@ -193,7 +201,7 @@ def upsert_watchlist_item(symbol: str, market: str, name: str = "") -> dict[str,
         "name": name,
         "created_at": now,
         "last_synced_at": None,
-        "tags": [],
+        "tags": _parse_tags(serialized_tags),
     }
 
 
