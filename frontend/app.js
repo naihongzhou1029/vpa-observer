@@ -1436,7 +1436,7 @@
 
       const glyph = document.createElement("span");
       glyph.className = "note-star-glyph";
-      glyph.textContent = "📝";
+      glyph.textContent = latest.emoji || "✏️";
       starEl.append(glyph);
 
       if (metas.length > 1) {

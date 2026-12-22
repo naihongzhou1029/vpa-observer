@@ -148,6 +148,123 @@ def _revision(content: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_EMOJI_SINGLETONS = frozenset(
+    {
+        0x00A9,
+        0x00AE,
+        0x203C,
+        0x2049,
+        0x2122,
+        0x2139,
+        0x21A9,
+        0x21AA,
+        0x24C2,
+        0x25B6,
+        0x25C0,
+        0x2934,
+        0x2935,
+        0x2B50,
+        0x2B55,
+        0x3030,
+        0x303D,
+        0x3297,
+        0x3299,
+    }
+)
+_EMOJI_RANGES = (
+    (0x2194, 0x2199),
+    (0x2300, 0x23FF),
+    (0x25AA, 0x25AB),
+    (0x25FB, 0x25FE),
+    (0x2600, 0x27BF),
+    (0x2B05, 0x2B07),
+    (0x2B1B, 0x2B1C),
+    (0x1F000, 0x1FAFF),
+)
+
+
+def _is_emoji_base(codepoint: int) -> bool:
+    """Return whether a codepoint can open an emoji pictograph."""
+    if codepoint in _EMOJI_SINGLETONS:
+        return True
+    return any(start <= codepoint <= end for start, end in _EMOJI_RANGES)
+
+
+def _leading_emoji(body: str) -> str:
+    """Return the emoji opening a note body, or an empty string.
+
+    The chart icon shows the author's judgement emoji for the day, so only
+    an emoji at the very start of the body counts. Markdown lead-ins typed
+    before it (heading marks, bullets, emphasis) and surrounding whitespace
+    are skipped; anything else first means the note has no leading emoji.
+    """
+    text = (body or "").lstrip("\ufeff")
+    for _ in range(8):
+        stripped = text.lstrip()
+        stripped = re.sub(
+            r"^(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d{1,9}[.)][ \t]+"
+            r"|\[[ xX]\][ \t]+)",
+            "",
+            stripped,
+            count=1,
+        )
+        if stripped == text.lstrip():
+            stripped = re.sub(
+                r"^(?:\*\*|__|~~|\*(?![\ufe0f\u20e3])|_|`+)", "", stripped, count=1
+            )
+        if stripped == text.lstrip():
+            text = stripped
+            break
+        text = stripped
+
+    text = text.lstrip()
+    if not text:
+        return ""
+
+    first = ord(text[0])
+
+    # Regional-indicator pairs render as a single flag emoji.
+    if 0x1F1E6 <= first <= 0x1F1FF:
+        if len(text) > 1 and 0x1F1E6 <= ord(text[1]) <= 0x1F1FF:
+            return text[:2]
+        return text[:1]
+
+    # Keycap sequences such as "1️⃣" need the enclosing keycap mark.
+    if text[0] in "0123456789#*":
+        pos = 1
+        if pos < len(text) and ord(text[pos]) == 0xFE0F:
+            pos += 1
+        if pos < len(text) and ord(text[pos]) == 0x20E3:
+            return text[: pos + 1]
+        return ""
+
+    if not _is_emoji_base(first):
+        return ""
+
+    def consume_modifiers(pos: int) -> int:
+        while pos < len(text):
+            cp = ord(text[pos])
+            if (
+                cp in (0xFE0E, 0xFE0F, 0x20E3)
+                or 0x1F3FB <= cp <= 0x1F3FF
+                or 0xE0020 <= cp <= 0xE007F
+            ):
+                pos += 1
+                continue
+            break
+        return pos
+
+    end = consume_modifiers(1)
+    # Keep ZWJ sequences (people, professions, gestures) as one emoji.
+    while (
+        end + 1 < len(text)
+        and ord(text[end]) == 0x200D
+        and _is_emoji_base(ord(text[end + 1]))
+    ):
+        end = consume_modifiers(end + 2)
+    return text[:end]
+
+
 def _preview(body: str) -> tuple[str, int]:
     """Build a short Markdown preview with embedded images removed."""
     image_count = len(_IMAGE_MD_RE.findall(body)) + len(_HTML_IMG_RE.findall(body))
@@ -203,6 +320,7 @@ def _build_summary(
             {
                 "date": day,
                 "title": grouped[day]["title"],
+                "emoji": _leading_emoji(body),
                 "preview": preview,
                 "image_count": image_count,
                 "chars": _char_count(body),

@@ -407,7 +407,7 @@ export function createNoteChart({
 
       const glyph = document.createElement("span");
       glyph.className = "note-chart-star-glyph";
-      glyph.textContent = "📝";
+      glyph.textContent = latest.emoji || "✏️";
       glyph.setAttribute("aria-hidden", "true");
       starEl.append(glyph);
 
