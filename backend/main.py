@@ -82,6 +82,10 @@ class WatchlistTagsRequest(BaseModel):
     tags: list[str] = []
 
 
+class WatchlistOrderRequest(BaseModel):
+    symbols: list[str] = []
+
+
 class SyncRequest(BaseModel):
     symbol: str | None = None
     full: bool = False
@@ -129,6 +133,13 @@ def api_add_watchlist(req: WatchlistAddRequest) -> dict[str, Any]:
     sync_res = fetcher.fetch_and_store(symbol, full=True)
     updated_item = db.get_watchlist_item(symbol) or item
     return {"item": updated_item, "sync": sync_res}
+
+
+@app.put("/api/watchlist/order")
+def api_update_watchlist_order(req: WatchlistOrderRequest) -> dict[str, Any]:
+    """Persist drag-reordered watchlist order and return the fresh list."""
+    db.update_watchlist_order(req.symbols)
+    return {"items": db.get_watchlist()}
 
 
 @app.delete("/api/watchlist/{symbol}")

@@ -72,7 +72,8 @@ def init_db() -> None:
                 name TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 last_synced_at TEXT,
-                tags TEXT NOT NULL DEFAULT ''
+                tags TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0
             );
             """
         )
@@ -83,6 +84,22 @@ def init_db() -> None:
         if "tags" not in cols:
             conn.execute(
                 "ALTER TABLE watchlist ADD COLUMN tags TEXT NOT NULL DEFAULT '';"
+            )
+        if "sort_order" not in cols:
+            conn.execute(
+                "ALTER TABLE watchlist ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;"
+            )
+            # Backfill from the pre-drag order (TW group first, symbol ASC)
+            # so existing lists keep their current arrangement.
+            existing_rows = conn.execute(
+                """
+                SELECT symbol FROM watchlist
+                ORDER BY CASE WHEN market = 'TW' THEN 0 ELSE 1 END, symbol ASC
+                """
+            ).fetchall()
+            conn.executemany(
+                "UPDATE watchlist SET sort_order = ? WHERE symbol = ?",
+                [(idx, row["symbol"]) for idx, row in enumerate(existing_rows)],
             )
         conn.execute(
             """
@@ -110,10 +127,13 @@ def init_db() -> None:
             now = utc_now_iso()
             conn.executemany(
                 """
-                INSERT OR IGNORE INTO watchlist (symbol, market, name, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT OR IGNORE INTO watchlist (symbol, market, name, created_at, sort_order)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                [(sym, mkt, name, now) for sym, mkt, name in DEFAULT_WATCHLIST],
+                [
+                    (sym, mkt, name, now, idx)
+                    for idx, (sym, mkt, name) in enumerate(DEFAULT_WATCHLIST)
+                ],
             )
 
 
@@ -122,9 +142,9 @@ def get_watchlist() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT symbol, market, name, created_at, last_synced_at, tags
+            SELECT symbol, market, name, created_at, last_synced_at, tags, sort_order
             FROM watchlist
-            ORDER BY CASE WHEN market = 'TW' THEN 0 ELSE 1 END, symbol ASC
+            ORDER BY CASE WHEN market = 'TW' THEN 0 ELSE 1 END, sort_order ASC, symbol ASC
             """
         ).fetchall()
         items: list[dict[str, Any]] = []
@@ -163,7 +183,7 @@ def get_watchlist_item(symbol: str) -> dict[str, Any] | None:
     """Return a single watchlist entry if present."""
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT symbol, market, name, created_at, last_synced_at, tags FROM watchlist WHERE symbol = ?",
+            "SELECT symbol, market, name, created_at, last_synced_at, tags, sort_order FROM watchlist WHERE symbol = ?",
             (symbol,),
         ).fetchone()
         if not row:
@@ -185,15 +205,21 @@ def upsert_watchlist_item(
     now = utc_now_iso()
     serialized_tags = _serialize_tags(tags or [])
     with get_conn() as conn:
+        # Brand-new symbols land at the end of their market group; the
+        # ON CONFLICT branch leaves sort_order untouched for re-adds.
+        next_order = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM watchlist WHERE market = ?",
+            (market,),
+        ).fetchone()[0]
         conn.execute(
             """
-            INSERT INTO watchlist (symbol, market, name, created_at, tags)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO watchlist (symbol, market, name, created_at, tags, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(symbol) DO UPDATE SET
                 market = excluded.market,
                 name = CASE WHEN excluded.name != '' THEN excluded.name ELSE watchlist.name END
             """,
-            (symbol, market, name, now, serialized_tags),
+            (symbol, market, name, now, serialized_tags, next_order),
         )
     return get_watchlist_item(symbol) or {
         "symbol": symbol,
@@ -202,6 +228,7 @@ def upsert_watchlist_item(
         "created_at": now,
         "last_synced_at": None,
         "tags": _parse_tags(serialized_tags),
+        "sort_order": next_order,
     }
 
 
@@ -216,6 +243,39 @@ def update_watchlist_tags(symbol: str, tags: list[str]) -> dict[str, Any] | None
         if cur.rowcount == 0:
             return None
     return get_watchlist_item(symbol)
+
+
+def update_watchlist_order(symbols: list[str]) -> int:
+    """Persist a new watchlist ordering from drag-and-drop reordering.
+
+    ``symbols`` is the full display order (TW group first, then US); each
+    symbol's ``sort_order`` becomes its index in the list. Unknown symbols
+    are ignored and duplicates keep their first occurrence, so a partial
+    or sloppy list from the client still yields a stable ordering.
+    Returns the number of rows updated.
+    """
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw in symbols or []:
+        sym = str(raw).strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            ordered.append(sym)
+    if not ordered:
+        return 0
+    with get_conn() as conn:
+        existing = {
+            row["symbol"]
+            for row in conn.execute("SELECT symbol FROM watchlist").fetchall()
+        }
+        updates = [
+            (idx, sym) for idx, sym in enumerate(ordered) if sym in existing
+        ]
+        if updates:
+            conn.executemany(
+                "UPDATE watchlist SET sort_order = ? WHERE symbol = ?", updates
+            )
+        return len(updates)
 
 
 def delete_watchlist_item(symbol: str) -> bool:

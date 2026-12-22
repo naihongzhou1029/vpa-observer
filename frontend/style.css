@@ -485,6 +485,7 @@ button, input, select {
 }
 
 .wl-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -506,6 +507,8 @@ button, input, select {
   display: flex;
   align-items: center;
   gap: 5px;
+  /* Reserve the bottom-right corner for the delete button. */
+  padding-right: 32px;
 }
 
 .wl-tag-btn {
@@ -547,9 +550,69 @@ button, input, select {
 
 .wl-right {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.wl-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.wl-drag-handle:hover {
+  color: var(--text-primary);
+  border-color: rgba(56, 189, 248, 0.5);
+  background: var(--bg-elevated);
+}
+
+.wl-drag-handle:active {
+  cursor: grabbing;
+}
+
+.wl-item:hover .wl-drag-handle {
+  color: var(--text-secondary);
+}
+
+.wl-item.dragging {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  pointer-events: none;
+  opacity: 0.95;
+  background: var(--bg-elevated);
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+  cursor: grabbing;
+}
+
+.wl-drag-placeholder {
+  border: 1px dashed rgba(56, 189, 248, 0.55);
+  border-radius: 7px;
+  background: rgba(56, 189, 248, 0.08);
+  margin-bottom: 3px;
+}
+
+body.wl-dragging,
+body.wl-dragging * {
+  cursor: grabbing !important;
+}
+
+body.wl-dragging {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .wl-price-col {
@@ -567,13 +630,27 @@ button, input, select {
 }
 
 .wl-del {
+  /* Bottom-right corner of the item, far from the drag handle at top-right
+     so grabbing the handle cannot easily hit delete by mistake. */
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
   opacity: 0;
   border: none;
+  border-radius: 5px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 19px;
-  padding: 2px 5px;
+  font-size: 17px;
+  line-height: 1;
+  padding: 0;
 }
 
 .wl-item:hover .wl-del {
@@ -1335,6 +1412,11 @@ button, input, select {
 @media (pointer: coarse) {
   .btn, .icon-btn, .select-compact {
     min-height: 44px;
+  }
+  .wl-drag-handle,
+  .wl-del {
+    width: 28px;
+    height: 28px;
   }
   .tf-btn {
     min-height: 40px;

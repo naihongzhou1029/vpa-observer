@@ -2133,6 +2133,224 @@
     return tags.some((t) => state.activeTagFilters.has(t));
   }
 
+  // ---------------- Watchlist Drag Reorder ----------------
+  // Pointer-based dragging from the ≡ handle only, so clicks on the item
+  // body (load chart), tag pills and the × button keep working as before.
+  // The dragged row becomes a fixed-position ghost following the pointer;
+  // a placeholder in the list flow marks the drop slot and sibling rows
+  // shift around it. Reordering is constrained to the same market group.
+  let wlDrag = null;
+  let wlDragSuppressClickUntil = 0;
+
+  function attachWatchlistDragHandles() {
+    watchlistEl.querySelectorAll(".wl-drag-handle").forEach((handle) => {
+      handle.addEventListener("pointerdown", onWlDragPointerDown);
+    });
+  }
+
+  function onWlDragPointerDown(e) {
+    if (e.button !== 0) return;
+    const itemEl = e.currentTarget.closest(".wl-item");
+    if (!itemEl || wlDrag) return;
+    e.preventDefault();
+    const rect = itemEl.getBoundingClientRect();
+    wlDrag = {
+      el: itemEl,
+      market: itemEl.dataset.market || "",
+      symbol: itemEl.dataset.symbol || "",
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startTop: rect.top,
+      startLeft: rect.left,
+      width: rect.width,
+      height: rect.height,
+      lastClientY: e.clientY,
+      started: false,
+      placeholder: null,
+      originalNextSibling: itemEl.nextSibling,
+      scrollTimer: null,
+    };
+    window.addEventListener("pointermove", onWlDragPointerMove, { passive: false });
+    window.addEventListener("pointerup", onWlDragPointerUp);
+    window.addEventListener("pointercancel", onWlDragPointerUp);
+    window.addEventListener("keydown", onWlDragKeyDown);
+  }
+
+  function onWlDragKeyDown(e) {
+    if (e.key === "Escape") finishWlDrag(true);
+  }
+
+  function startWlDragVisuals() {
+    const drag = wlDrag;
+    const el = drag.el;
+    const placeholder = document.createElement("div");
+    placeholder.className = "wl-drag-placeholder";
+    placeholder.style.height = `${drag.height}px`;
+    el.parentNode.insertBefore(placeholder, el);
+    drag.placeholder = placeholder;
+    el.classList.add("dragging");
+    el.style.width = `${drag.width}px`;
+    el.style.left = `${drag.startLeft}px`;
+    el.style.top = `${drag.startTop}px`;
+    document.body.classList.add("wl-dragging");
+    drag.scrollTimer = window.setInterval(tickWlDragAutoScroll, 16);
+  }
+
+  function onWlDragPointerMove(e) {
+    if (!wlDrag || e.pointerId !== wlDrag.pointerId) return;
+    e.preventDefault();
+    wlDrag.lastClientY = e.clientY;
+    const dy = e.clientY - wlDrag.startY;
+    if (!wlDrag.started) {
+      if (Math.abs(dy) < 4) return;
+      wlDrag.started = true;
+      startWlDragVisuals();
+    }
+    wlDrag.el.style.top = `${wlDrag.startTop + dy}px`;
+    updateWlDragPlaceholder(e.clientY);
+  }
+
+  function updateWlDragPlaceholder(clientY) {
+    const drag = wlDrag;
+    if (!drag || !drag.placeholder) return;
+    const placeholder = drag.placeholder;
+    const siblings = Array.from(watchlistEl.querySelectorAll(".wl-item")).filter(
+      (node) => node !== drag.el && (node.dataset.market || "") === drag.market
+    );
+    if (!siblings.length) return;
+    let target = null;
+    for (const sib of siblings) {
+      const r = sib.getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) {
+        target = sib;
+        break;
+      }
+    }
+    if (target) {
+      watchlistEl.insertBefore(placeholder, target);
+    } else {
+      const last = siblings[siblings.length - 1];
+      watchlistEl.insertBefore(placeholder, last.nextSibling);
+    }
+  }
+
+  function tickWlDragAutoScroll() {
+    if (!wlDrag || !wlDrag.started) return;
+    const containerRect = watchlistEl.getBoundingClientRect();
+    const y = wlDrag.lastClientY;
+    const edge = 48;
+    const speed = 12;
+    if (y < containerRect.top + edge) {
+      watchlistEl.scrollTop -= speed;
+    } else if (y > containerRect.bottom - edge) {
+      watchlistEl.scrollTop += speed;
+    } else {
+      return;
+    }
+    updateWlDragPlaceholder(y);
+  }
+
+  function onWlDragPointerUp(e) {
+    if (!wlDrag || e.pointerId !== wlDrag.pointerId) return;
+    const wasStarted = wlDrag.started;
+    const cancelled = e.type === "pointercancel";
+    finishWlDrag(cancelled);
+    if (wasStarted && !cancelled) {
+      void persistWatchlistOrder();
+    }
+  }
+
+  function finishWlDrag(cancelled) {
+    const drag = wlDrag;
+    if (!drag) return;
+    wlDrag = null;
+    window.removeEventListener("pointermove", onWlDragPointerMove);
+    window.removeEventListener("pointerup", onWlDragPointerUp);
+    window.removeEventListener("pointercancel", onWlDragPointerUp);
+    window.removeEventListener("keydown", onWlDragKeyDown);
+    if (drag.scrollTimer) window.clearInterval(drag.scrollTimer);
+    document.body.classList.remove("wl-dragging");
+    if (!drag.started) return;
+    wlDragSuppressClickUntil = Date.now() + 350;
+    const el = drag.el;
+    el.classList.remove("dragging");
+    el.style.width = "";
+    el.style.left = "";
+    el.style.top = "";
+    if (cancelled) {
+      const anchor = drag.originalNextSibling;
+      if (anchor && anchor.parentNode === watchlistEl) {
+        watchlistEl.insertBefore(el, anchor);
+      } else if (drag.placeholder && drag.placeholder.parentNode) {
+        drag.placeholder.parentNode.insertBefore(el, drag.placeholder);
+      }
+    } else if (drag.placeholder && drag.placeholder.parentNode) {
+      drag.placeholder.parentNode.insertBefore(el, drag.placeholder);
+    }
+    if (drag.placeholder) drag.placeholder.remove();
+  }
+
+  async function persistWatchlistOrder() {
+    const marketOf = (item) => (item.market === "TW" ? "TW" : "US");
+    const visibleByMarket = { TW: [], US: [] };
+    watchlistEl.querySelectorAll(".wl-item").forEach((node) => {
+      const market = node.dataset.market || "";
+      if (!visibleByMarket[market]) visibleByMarket[market] = [];
+      visibleByMarket[market].push(node.dataset.symbol);
+    });
+    // Merge the visible (possibly tag-filtered) order back into the full
+    // per-market order: hidden items keep their relative slots, the new
+    // visible order is spliced in at the first visible item's position.
+    const buildMarketOrder = (market, visibleSymbols) => {
+      const full = state.watchlist
+        .filter((i) => marketOf(i) === market)
+        .map((i) => i.symbol);
+      if (visibleSymbols.length === full.length) return visibleSymbols.slice();
+      const visibleSet = new Set(visibleSymbols);
+      const result = [];
+      let inserted = false;
+      for (const sym of full) {
+        if (visibleSet.has(sym)) {
+          if (!inserted) {
+            result.push(...visibleSymbols);
+            inserted = true;
+          }
+        } else {
+          result.push(sym);
+        }
+      }
+      if (!inserted && visibleSymbols.length) result.push(...visibleSymbols);
+      return result;
+    };
+    const ordered = [
+      ...buildMarketOrder("TW", visibleByMarket.TW || []),
+      ...buildMarketOrder("US", visibleByMarket.US || []),
+    ];
+    const current = state.watchlist.map((i) => i.symbol);
+    if (ordered.join("\u0000") === current.join("\u0000")) return;
+    try {
+      const res = await fetchJson("/api/watchlist/order", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: ordered }),
+      });
+      if (Array.isArray(res.items)) {
+        state.watchlist = res.items;
+      } else {
+        const bySymbol = new Map(state.watchlist.map((i) => [i.symbol, i]));
+        state.watchlist = ordered.map((s) => bySymbol.get(s)).filter(Boolean);
+      }
+      renderWatchlist();
+    } catch (err) {
+      showToast(`調整順序失敗: ${err.message}`);
+      try {
+        await loadWatchlist();
+      } catch (_) {
+        renderWatchlist();
+      }
+    }
+  }
+
   function renderWatchlist() {
     const palette = getPalette();
     const filtered = state.watchlist.filter(matchesTagFilters);
@@ -2167,8 +2385,9 @@
             )
             .join("");
 
+          const dragMarket = item.market === "TW" ? "TW" : "US";
           return `
-            <div class="wl-item ${isActive}" data-symbol="${item.symbol}">
+            <div class="wl-item ${isActive}" data-symbol="${item.symbol}" data-market="${dragMarket}">
               <div class="wl-row-top">
                 <div class="wl-left">
                   <span class="wl-symbol">${item.symbol}</span>
@@ -2179,10 +2398,13 @@
                     <div class="wl-price">${priceStr}</div>
                     <div class="wl-chg" style="color:${chgColor}">${chgStr}</div>
                   </div>
-                  <button class="wl-del" data-del="${item.symbol}" title="從觀察清單移除">×</button>
+                  <span class="wl-drag-handle" data-drag-handle="${item.symbol}" title="拖曳調整順序" aria-label="拖曳調整 ${item.symbol} 的順序" role="button">
+                    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                  </span>
                 </div>
               </div>
               <div class="wl-tags-row">${tagBtns}</div>
+              <button class="wl-del" data-del="${item.symbol}" title="從觀察清單移除">×</button>
             </div>
           `;
         })
@@ -2195,7 +2417,13 @@
 
     watchlistEl.querySelectorAll(".wl-item").forEach((el) => {
       el.addEventListener("click", (e) => {
-        if (e.target.dataset.del || e.target.dataset.tagVal) return;
+        if (Date.now() < wlDragSuppressClickUntil) return;
+        if (
+          e.target.closest(".wl-del") ||
+          e.target.closest(".wl-tag-btn") ||
+          e.target.closest(".wl-drag-handle")
+        )
+          return;
         loadChart(el.dataset.symbol, state.interval);
         if (isMobileLayout()) {
           setSidebarOpen(false);
@@ -2248,6 +2476,8 @@
         }
       });
     });
+
+    attachWatchlistDragHandles();
   }
 
   async function loadWatchlist() {
