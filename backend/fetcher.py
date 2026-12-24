@@ -897,8 +897,18 @@ def _resample_daily_bars(
     return result
 
 
-def get_bars_for_chart(symbol: str, interval: str, limit: int = 1500) -> list[dict[str, Any]]:
-    """Return bars for any supported timeframe, auto-fetching if DB cache is empty."""
+def get_bars_for_chart(
+    symbol: str,
+    interval: str,
+    limit: int = 1500,
+    before_ts: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return bars for any supported timeframe, auto-fetching if DB cache is empty.
+
+    When ``before_ts`` is given, return the ``limit`` newest bars strictly
+    before that timestamp instead of the newest bars overall (used by the
+    chart's load-older paging).
+    """
     if interval not in SUPPORTED_INTERVALS:
         raise ValueError(f"Unsupported interval: {interval}")
 
@@ -914,7 +924,15 @@ def get_bars_for_chart(symbol: str, interval: str, limit: int = 1500) -> list[di
             fetch_and_store(symbol, intervals=["1d"], full=True)
             daily_bars = db.get_bars(symbol, "1d", limit=3000)
         resampled = _resample_daily_bars(daily_bars, interval, market)
+        if before_ts is not None:
+            resampled = [b for b in resampled if int(b["ts"]) < before_ts]
         return resampled[-limit:]
+
+    if before_ts is not None:
+        bars = db.get_bars_before(symbol, interval, before_ts, limit=limit)
+        if _repair_twii_intraday_volume(symbol, interval):
+            bars = db.get_bars_before(symbol, interval, before_ts, limit=limit)
+        return bars
 
     bars = db.get_bars(symbol, interval, limit=limit)
     needs_proxy_upgrade = (

@@ -136,6 +136,7 @@ const PALETTE = {
   downVap: "rgba(34, 197, 94, 0.42)",
   upVapStrong: "rgba(239, 68, 68, 0.92)",
   downVapStrong: "rgba(34, 197, 94, 0.88)",
+  neutralVapStrong: "rgba(148, 163, 184, 0.88)",
 };
 
 function computeVisibleVap(visibleBars, numBins) {
@@ -901,12 +902,18 @@ export function createNoteChart({
             const topPx = Math.min(yTop, yBot);
             const barH = Math.max(1.2, Math.abs(yBot - yTop) - 1);
             const totalW = (bin.totalVol / selVap.maxBinVol) * maxBarWidth;
-            const upW = (bin.upVol / bin.totalVol) * totalW;
-            const downW = totalW - upW;
-            ctx.fillStyle = palette.upVapStrong;
-            ctx.fillRect(innerRight - upW, topPx, upW, barH);
-            ctx.fillStyle = palette.downVapStrong;
-            ctx.fillRect(innerRight - totalW, topPx, downW, barH);
+            if (selVap.source === "ohlc") {
+              // 沒有更細的資料可拆買賣方向（整根估算），用中性色避免誤讀成全買或全賣。
+              ctx.fillStyle = palette.neutralVapStrong;
+              ctx.fillRect(innerRight - totalW, topPx, totalW, barH);
+            } else {
+              const upW = (bin.upVol / bin.totalVol) * totalW;
+              const downW = totalW - upW;
+              ctx.fillStyle = palette.upVapStrong;
+              ctx.fillRect(innerRight - upW, topPx, upW, barH);
+              ctx.fillStyle = palette.downVapStrong;
+              ctx.fillRect(innerRight - totalW, topPx, downW, barH);
+            }
           }
 
           if (snapInfo) {
@@ -1017,13 +1024,13 @@ export function createNoteChart({
       readoutEl.style.right = `${readoutRight}px`;
       readoutEl.style.maxWidth = `calc(100% - ${readoutRight + 10}px)`;
       if (selVap) {
-        const sourceTag = selVap.source === "ohlc" ? "（估算）" : "";
+        const sourceTag = selVap.source === "ohlc" ? "（單根估算）" : "";
         let binInfo = "";
         if (snapInfo) {
           const bin = snapInfo.bin;
           const volText = formatVolume(bin.totalVol);
           if (selVap.source === "ohlc") {
-            binInfo = ` · <span class="nc-bin-info">${volText}（估算）</span>`;
+            binInfo = ` · <span class="nc-bin-info">${volText}（單根估算）</span>`;
           } else {
             const buyPct =
               bin.totalVol > 0

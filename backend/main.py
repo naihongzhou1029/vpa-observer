@@ -249,6 +249,10 @@ def api_get_bars(
     symbol: str = Query(..., description="Ticker symbol, e.g. 2330, 2330.TW, NVDA"),
     interval: str = Query("1d", description="Timeframe: 5m, 15m, 60m, 1d, 1w, 1mo"),
     limit: int = Query(1200, ge=20, le=3000),
+    before: int | None = Query(
+        None,
+        description="End-exclusive epoch-second bound; when set, page older bars before it",
+    ),
 ) -> dict[str, Any]:
     """Return OHLCV bars, volume grades, and VPA markers for chart rendering."""
     if interval not in fetcher.SUPPORTED_INTERVALS:
@@ -262,8 +266,25 @@ def api_get_bars(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    bars = fetcher.get_bars_for_chart(canonical, interval, limit=limit)
-    analysis = vpa.analyze_vpa(bars)
+    if before is not None:
+        # Fetch a warmup tail so the rolling vol/move averages for the
+        # returned chunk are computed from preceding bars, then trim it.
+        warmup = 100
+        fetched = fetcher.get_bars_for_chart(
+            canonical, interval, limit=limit + warmup, before_ts=before
+        )
+        analysis = vpa.analyze_vpa(fetched)
+        analysis["bars"] = analysis["bars"][-limit:]
+        if analysis["bars"]:
+            cutoff = analysis["bars"][0]["time"]
+            analysis["markers"] = [
+                m for m in analysis["markers"] if m["time"] >= cutoff
+            ]
+        else:
+            analysis["markers"] = []
+    else:
+        bars = fetcher.get_bars_for_chart(canonical, interval, limit=limit)
+        analysis = vpa.analyze_vpa(bars)
     watchlist_item = db.get_watchlist_item(canonical)
 
     try:

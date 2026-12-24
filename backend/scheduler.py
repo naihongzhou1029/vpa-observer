@@ -63,6 +63,16 @@ def _job_us_daily() -> None:
     sync_symbols(intervals=["1d", "60m", "15m", "5m"], market_filter="US")
 
 
+def _job_watchlist_5m_weekly_backfill() -> None:
+    # Re-fetch the last 60 days of 5m bars for the whole watchlist and upsert.
+    # The regular incremental sync only looks back 7 days for 5m, so a gap
+    # longer than that (server down, repeated Yahoo failures) would otherwise
+    # stay missing forever; this weekly pass repairs any gap still inside
+    # Yahoo's 60-day window so daily 5m history accumulates without holes.
+    logger.info("Running weekly watchlist 5m backfill")
+    sync_symbols(intervals=["5m"], full=True)
+
+
 def start_scheduler() -> BackgroundScheduler:
     """Start APScheduler background jobs if not already running."""
     global _scheduler
@@ -116,6 +126,17 @@ def start_scheduler() -> BackgroundScheduler:
             timezone="America/New_York",
         ),
         id="us_daily",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _job_watchlist_5m_weekly_backfill,
+        CronTrigger(
+            day_of_week="sun",
+            hour=3,
+            minute=0,
+            timezone="Asia/Taipei",
+        ),
+        id="watchlist_5m_weekly_backfill",
         replace_existing=True,
     )
     scheduler.start()

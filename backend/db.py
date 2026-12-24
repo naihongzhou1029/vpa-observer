@@ -371,6 +371,28 @@ def get_bars(symbol: str, interval: str, limit: int = 2000) -> list[dict[str, An
         return [dict(r) for r in rows]
 
 
+def get_bars_before(
+    symbol: str, interval: str, before_ts: int, limit: int = 1200
+) -> list[dict[str, Any]]:
+    """Fetch the newest ``limit`` bars strictly before ``before_ts``, ascending."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT ts, open, high, low, close, volume
+            FROM (
+                SELECT ts, open, high, low, close, volume
+                FROM ohlcv
+                WHERE symbol = ? AND interval = ? AND ts < ?
+                ORDER BY ts DESC
+                LIMIT ?
+            )
+            ORDER BY ts ASC
+            """,
+            (symbol, interval, before_ts, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def get_bars_between(
     symbol: str, interval: str, start_ts: int, end_ts: int
 ) -> list[dict[str, Any]]:

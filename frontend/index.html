@@ -10,7 +10,7 @@
   <title>VPA-Observer · 台美股量價看盤</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=20261222d" />
+  <link rel="stylesheet" href="/static/style.css?v=20261224e" />
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -123,6 +123,8 @@
     <section class="chart-stage">
       <div id="chart-container" class="chart-container">
         <canvas id="vap-canvas" class="vap-canvas"></canvas>
+        <div id="load-older-line" class="load-older-line hidden" aria-hidden="true"></div>
+        <button id="load-older-btn" class="load-older-btn hidden" type="button" title="載入更早的 K 棒" aria-label="載入更早的 K 棒">&#8249;</button>
         <div id="note-stars" class="note-stars"></div>
         <div id="floating-legend" class="floating-legend legend-dim">
           <div class="legend-head">
@@ -160,6 +162,6 @@
   <div id="toast" class="toast hidden"></div>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
-  <script src="/static/app.js?v=20261222d"></script>
+  <script src="/static/app.js?v=20261224e"></script>
 </body>
 </html>

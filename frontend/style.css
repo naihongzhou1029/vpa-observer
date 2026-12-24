@@ -785,6 +785,53 @@ body.wl-dragging {
   z-index: 4;
 }
 
+.load-older-line {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(56, 189, 248, 0.85);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.load-older-btn {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  background: rgba(31, 41, 55, 0.92);
+  color: #e5e7eb;
+  font-size: 20px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 7;
+  touch-action: none;
+}
+
+.load-older-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.85);
+  border-color: rgba(56, 189, 248, 0.9);
+  color: #0b0f17;
+}
+
+.load-older-btn:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.load-older-line.hidden,
+.load-older-btn.hidden {
+  display: none;
+}
+
 .floating-legend {
   position: absolute;
   top: 10px;

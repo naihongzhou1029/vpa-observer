@@ -8,6 +8,9 @@
     "1mo": "月K",
   };
 
+  // 每頁從後端載入的 K 棒數；更早的資料靠左緣載入線分頁補入，避免一次載入全部。
+  const CHART_PAGE_SIZE = 3000;
+
   const GRADE_LABELS = {
     ultra_high: "超大量",
     high: "高量",
@@ -32,6 +35,9 @@
     selectedVapBinIdx: null,
     bars: [],
     barMap: new Map(),
+    hasOlderBars: false,
+    loadingOlderBars: false,
+    olderBarsSeq: 0,
     markers: [],
     notes: [],
     watchlist: [],
@@ -68,6 +74,8 @@
   const loadingOverlay = document.getElementById("loading-overlay");
   const loadingText = document.getElementById("loading-text");
   const vapReadout = document.getElementById("vap-readout");
+  const loadOlderLine = document.getElementById("load-older-line");
+  const loadOlderBtn = document.getElementById("load-older-btn");
   const uiTooltip = document.getElementById("ui-tooltip");
   const toastEl = document.getElementById("toast");
   const chkNotes = document.getElementById("chk-notes");
@@ -148,6 +156,7 @@
         downVap: "rgba(34, 197, 94, 0.42)",
         upVapStrong: "rgba(239, 68, 68, 0.92)",
         downVapStrong: "rgba(34, 197, 94, 0.88)",
+        neutralVapStrong: "rgba(148, 163, 184, 0.88)",
       };
     }
     return {
@@ -159,6 +168,7 @@
       downVap: "rgba(239, 68, 68, 0.42)",
       upVapStrong: "rgba(34, 197, 94, 0.92)",
       downVapStrong: "rgba(239, 68, 68, 0.88)",
+      neutralVapStrong: "rgba(148, 163, 184, 0.88)",
     };
   }
 
@@ -580,6 +590,151 @@
     }
   }
 
+  // ---------------- 載入更早 K 棒（左緣載入線） ----------------
+  function updateLoadOlderLinePosition() {
+    if (!loadOlderLine || !loadOlderBtn) return;
+    loadOlderBtn.disabled = state.loadingOlderBars;
+    loadOlderBtn.textContent = state.loadingOlderBars ? "…" : "‹";
+    const firstBar = state.bars[0];
+    if (!state.hasOlderBars || !firstBar) {
+      loadOlderLine.classList.add("hidden");
+      loadOlderBtn.classList.add("hidden");
+      return;
+    }
+    const x = chart.timeScale().timeToCoordinate(firstBar.time);
+    const width = chartContainer.clientWidth;
+    const priceScaleWidth = chart.priceScale("right").width() || 0;
+    const plotRight = Math.max(0, width - priceScaleWidth);
+    if (x == null || x < 0 || x > plotRight) {
+      loadOlderLine.classList.add("hidden");
+      loadOlderBtn.classList.add("hidden");
+      return;
+    }
+    const timeScaleHeight = chart.timeScale().height() || 0;
+    loadOlderLine.style.left = `${Math.round(x)}px`;
+    loadOlderLine.style.bottom = `${timeScaleHeight}px`;
+    const btnX = Math.max(14, Math.min(Math.round(x), Math.max(14, plotRight)));
+    loadOlderBtn.style.left = `${btnX}px`;
+    loadOlderLine.classList.remove("hidden");
+    loadOlderBtn.classList.remove("hidden");
+  }
+
+  async function fetchOlderPage(before, limit = CHART_PAGE_SIZE) {
+    const data = await fetchJson(
+      `/api/bars?symbol=${encodeURIComponent(state.symbol)}&interval=${encodeURIComponent(state.interval)}&limit=${limit}&before=${before}`
+    );
+    return {
+      bars: (data.bars || []).filter((b) => b.time < before),
+      markers: data.vpa_markers || [],
+    };
+  }
+
+  function prependOlderBars(olderBars, olderMarkers) {
+    state.bars = [...olderBars, ...state.bars];
+    state.markers = [...olderMarkers, ...state.markers].sort(
+      (a, b) => a.time - b.time
+    );
+    state.barMap = new Map(state.bars.map((b) => [b.time, b]));
+  }
+
+  // 記住目前畫面看的時間（中心點與可見根數；有選取 K 棒時以該根為中心），
+  // 切換週期或代號重新載入後回到同一時間附近，而不是拉回最新。
+  function captureViewAnchor() {
+    if (!state.bars.length) return null;
+    let count = 160;
+    const logical = chart.timeScale().getVisibleLogicalRange();
+    if (logical && logical.to > logical.from) {
+      count = Math.round(logical.to - logical.from);
+    }
+    if (state.selectedBarTime != null && state.barMap.has(state.selectedBarTime)) {
+      return { time: state.selectedBarTime, count };
+    }
+    const range = chart.timeScale().getVisibleRange();
+    if (
+      !range ||
+      typeof range.from !== "number" ||
+      typeof range.to !== "number" ||
+      !(range.to > range.from)
+    ) {
+      return null;
+    }
+    return { time: Math.round((range.from + range.to) / 2), count };
+  }
+
+  function barIndexAtOrBefore(time) {
+    let lo = 0;
+    let hi = state.bars.length - 1;
+    let ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (state.bars[mid].time <= time) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
+  async function loadOlderBars() {
+    if (state.loadingOlderBars || !state.hasOlderBars || !state.bars.length) return;
+    const symbol = state.symbol;
+    const interval = state.interval;
+    const before = state.bars[0].time;
+    const seq = ++state.olderBarsSeq;
+    state.loadingOlderBars = true;
+    updateLoadOlderLinePosition();
+    const visibleRange = chart.timeScale().getVisibleRange();
+    try {
+      const older = await fetchOlderPage(before, CHART_PAGE_SIZE);
+      if (
+        seq !== state.olderBarsSeq ||
+        state.symbol !== symbol ||
+        state.interval !== interval
+      ) {
+        return;
+      }
+      if (!older.bars.length) {
+        state.hasOlderBars = false;
+        return;
+      }
+      prependOlderBars(older.bars, older.markers);
+      if (older.bars.length < CHART_PAGE_SIZE) state.hasOlderBars = false;
+      applyChartSeriesData();
+      if (visibleRange) chart.timeScale().setVisibleRange(visibleRange);
+      buildNoteStars();
+      scheduleNoteStarLayout();
+      scheduleVapRedraw();
+    } catch (err) {
+      if (
+        seq === state.olderBarsSeq &&
+        state.symbol === symbol &&
+        state.interval === interval
+      ) {
+        showToast(`載入更早資料失敗: ${err.message}`);
+      }
+    } finally {
+      if (seq === state.olderBarsSeq) state.loadingOlderBars = false;
+      updateLoadOlderLinePosition();
+      requestAnimationFrame(() => updateLoadOlderLinePosition());
+    }
+  }
+
+  if (loadOlderBtn) {
+    loadOlderBtn.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+    });
+    loadOlderBtn.addEventListener("contextmenu", (event) => {
+      event.stopPropagation();
+    });
+    loadOlderBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      loadOlderBars();
+    });
+  }
+
   // ---------------- VAP (Volume At Price) Overlay ----------------
   function computeVisibleVap(visibleBars, numBins) {
     if (!visibleBars.length) return null;
@@ -979,12 +1134,18 @@
             const topPx = Math.min(yTop, yBot);
             const barH = Math.max(1.2, Math.abs(yBot - yTop) - 1);
             const totalW = (bin.totalVol / selVap.maxBinVol) * maxBarWidth;
-            const upW = (bin.upVol / bin.totalVol) * totalW;
-            const downW = totalW - upW;
-            ctx.fillStyle = palette.upVapStrong;
-            ctx.fillRect(innerRight - upW, topPx, upW, barH);
-            ctx.fillStyle = palette.downVapStrong;
-            ctx.fillRect(innerRight - totalW, topPx, downW, barH);
+            if (selVap.source === "ohlc") {
+              // 沒有更細的資料可拆買賣方向（整根估算），用中性色避免誤讀成全買或全賣。
+              ctx.fillStyle = palette.neutralVapStrong;
+              ctx.fillRect(innerRight - totalW, topPx, totalW, barH);
+            } else {
+              const upW = (bin.upVol / bin.totalVol) * totalW;
+              const downW = totalW - upW;
+              ctx.fillStyle = palette.upVapStrong;
+              ctx.fillRect(innerRight - upW, topPx, upW, barH);
+              ctx.fillStyle = palette.downVapStrong;
+              ctx.fillRect(innerRight - totalW, topPx, downW, barH);
+            }
           }
 
           if (snapInfo) {
@@ -1094,13 +1255,13 @@
     vapReadout.style.right = `${readoutRight}px`;
     vapReadout.style.maxWidth = `calc(100% - ${readoutRight + 10}px)`;
     if (selVap) {
-      const sourceTag = selVap.source === "ohlc" ? "（估算）" : "";
+      const sourceTag = selVap.source === "ohlc" ? "（單根估算）" : "";
       let binInfo = "";
       if (snapInfo) {
         const bin = snapInfo.bin;
         const volText = formatVolume(bin.totalVol);
         if (selVap.source === "ohlc") {
-          binInfo = ` · <span class="vap-bin-info">${volText}（估算）</span>`;
+          binInfo = ` · <span class="vap-bin-info">${volText}（單根估算）</span>`;
         } else {
           const buyPct =
             bin.totalVol > 0
@@ -1925,7 +2086,7 @@
   const activeChartPointers = new Set();
 
   function isChartTapExcluded(target) {
-    return !!(target && target.closest && target.closest(".note-star, [data-tip-key]"));
+    return !!(target && target.closest && target.closest(".note-star, .load-older-btn, [data-tip-key]"));
   }
 
   chartContainer.addEventListener("pointerdown", (event) => {
@@ -2022,6 +2183,7 @@
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     scheduleVapRedraw();
     scheduleNoteStarLayout();
+    updateLoadOlderLinePosition();
   });
   chart.subscribeCrosshairMove((param) => {
     const hasCrosshair = !!(param && param.time && param.point);
@@ -2058,6 +2220,7 @@
     });
     scheduleVapRedraw();
     scheduleNoteStarLayout();
+    updateLoadOlderLinePosition();
   });
   resizeObserver.observe(chartContainer);
 
@@ -2070,6 +2233,7 @@
     });
     scheduleVapRedraw();
     scheduleNoteStarLayout();
+    updateLoadOlderLinePosition();
   }
 
   let viewportTimer = null;
@@ -2467,6 +2631,14 @@
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const sym = btn.dataset.del;
+        const item = state.watchlist.find((i) => i.symbol === sym);
+        const label = item && item.name ? `${sym} ${item.name}` : sym;
+        if (
+          !window.confirm(
+            `確定將 ${label} 從觀察清單移除？\n移除後將停止累積每天的 5m 資料；已存入資料庫的歷史資料不會刪除。`
+          )
+        )
+          return;
         try {
           await fetchJson(`/api/watchlist/${encodeURIComponent(sym)}`, { method: "DELETE" });
           showToast(`已移除 ${sym}`);
@@ -2488,12 +2660,17 @@
   }
 
   async function loadChart(symbol, interval) {
+    const viewAnchor = captureViewAnchor();
     clearBarSelection(false);
+    state.olderBarsSeq += 1;
+    state.loadingOlderBars = false;
+    state.hasOlderBars = false;
+    updateLoadOlderLinePosition();
     lastCrosshairPoint = null;
     setLoading(true, `載入 ${symbol} (${TF_LABELS[interval] || interval})...`);
     try {
       const data = await fetchJson(
-        `/api/bars?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}`
+        `/api/bars?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${CHART_PAGE_SIZE}`
       );
       state.symbol = data.symbol;
       state.name = data.name;
@@ -2505,6 +2682,7 @@
       state.markers = data.vpa_markers || [];
       state.notes = data.notes || [];
       state.barMap = new Map(state.bars.map((b) => [b.time, b]));
+      state.hasOlderBars = state.bars.length >= CHART_PAGE_SIZE;
 
       // Adjust time axis visibility for daily vs intraday
       const isIntraday = interval === "5m" || interval === "15m" || interval === "60m";
@@ -2512,18 +2690,64 @@
         timeScale: { timeVisible: isIntraday },
       });
 
+      // 沿用切換前畫面看的時間：若新資料還沒載入該時間，自動往前補頁
+      // （單頁最大 3000 根、最多 12 頁），補不到就停在最早可用範圍。
+      if (viewAnchor && state.bars.length) {
+        const loadedSymbol = state.symbol;
+        const loadedInterval = state.interval;
+        let pages = 0;
+        while (
+          viewAnchor.time < state.bars[0].time &&
+          state.hasOlderBars &&
+          pages < 12
+        ) {
+          const before = state.bars[0].time;
+          try {
+            const older = await fetchOlderPage(before, 3000);
+            if (state.symbol !== loadedSymbol || state.interval !== loadedInterval) {
+              break;
+            }
+            if (!older.bars.length) {
+              state.hasOlderBars = false;
+              break;
+            }
+            prependOlderBars(older.bars, older.markers);
+            if (older.bars.length < 3000) state.hasOlderBars = false;
+          } catch (_) {
+            break;
+          }
+          pages += 1;
+        }
+      }
+
       applyChartSeriesData();
-      chart.timeScale().fitContent();
-      // Zoom to latest 160 bars if there are many bars for comfortable browsing
-      if (state.bars.length > 160) {
-        chart.timeScale().setVisibleLogicalRange({
-          from: state.bars.length - 160,
-          to: state.bars.length + 5,
-        });
+      if (viewAnchor && state.bars.length) {
+        const anchorIdx = barIndexAtOrBefore(viewAnchor.time);
+        const count = Math.max(
+          10,
+          Math.min(viewAnchor.count || 160, state.bars.length)
+        );
+        let from = anchorIdx - Math.floor(count / 2);
+        from = Math.max(
+          0,
+          Math.min(from, Math.max(0, state.bars.length - count))
+        );
+        chart.timeScale().setVisibleLogicalRange({ from, to: from + count });
+      } else {
+        chart.timeScale().fitContent();
+        // Zoom to latest 160 bars if there are many bars for comfortable browsing
+        if (state.bars.length > 160) {
+          chart.timeScale().setVisibleLogicalRange({
+            from: state.bars.length - 160,
+            to: state.bars.length + 5,
+          });
+        }
       }
       scheduleVapRedraw();
       buildNoteStars();
       scheduleNoteStarLayout();
+      updateLoadOlderLinePosition();
+      requestAnimationFrame(() => updateLoadOlderLinePosition());
       renderWatchlist();
       setLegendInspecting(false);
     } catch (err) {
