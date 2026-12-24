@@ -2639,7 +2639,7 @@
   window.addEventListener("pointerup", (event) => endChartPointer(event, false));
   window.addEventListener("pointercancel", (event) => endChartPointer(event, true));
 
-  // ---------------- 價格帶選取手勢（僅右側 VAP 條帶區，捕獲階段攔截） ----------------
+  // ---------------- 價格帶選取手勢（僅點在 VAP 量條本身時攔截，捕獲階段） ----------------
   let bandDrag = null;
   let lastBandTap = null;
 
@@ -2699,6 +2699,51 @@
     return ctx.vap.bins[0].high - ctx.vap.bins[0].low;
   }
 
+  function vapBinAtPrice(price, ctx) {
+    if (!ctx || !ctx.vap || !ctx.vap.bins || !ctx.vap.bins.length) return null;
+    if (price == null || !Number.isFinite(price)) return null;
+    const bins = ctx.vap.bins;
+    const found = bins.find((b) => price >= b.low && price < b.high);
+    if (found) return found;
+    if (price < bins[0].low) return bins[0];
+    return bins[bins.length - 1];
+  }
+
+  function vapBarLeft(bin, ctx) {
+    if (!bin || !ctx || !ctx.vap || !(ctx.vap.maxBinVol > 0) || !(bin.totalVol > 0)) return null;
+    const totalW = (bin.totalVol / ctx.vap.maxBinVol) * ctx.maxBarWidth;
+    if (!(totalW > 0)) return null;
+    return ctx.plotRight - totalW;
+  }
+
+  function isPointOnVapBinBar(pt, ctx, price, tolX) {
+    const left = vapBarLeft(vapBinAtPrice(price, ctx), ctx);
+    return left != null && pt.x >= left - tolX && pt.x <= ctx.plotRight;
+  }
+
+  function vapBarLeftNearPrice(price, ctx) {
+    const binSize = bandBinSize(ctx);
+    const eps = binSize > 0 ? binSize * 0.01 : 1e-9;
+    const candidates = [vapBinAtPrice(price - eps, ctx), vapBinAtPrice(price + eps, ctx)];
+    let left = null;
+    for (const bin of candidates) {
+      const bLeft = vapBarLeft(bin, ctx);
+      if (bLeft != null && (left == null || bLeft < left)) left = bLeft;
+    }
+    return left;
+  }
+
+  function isPointOnBandBars(pt, ctx, band, tolX) {
+    if (!ctx || !ctx.vap || !ctx.vap.bins) return false;
+    let left = null;
+    for (const bin of ctx.vap.bins) {
+      if (!(bin.high > band.low && bin.low < band.high)) continue;
+      const bLeft = vapBarLeft(bin, ctx);
+      if (bLeft != null && (left == null || bLeft < left)) left = bLeft;
+    }
+    return left != null && pt.x >= left - tolX && pt.x <= ctx.plotRight;
+  }
+
   function restoreChartDragOptions() {
     chart.applyOptions({
       handleScroll: { pressedMouseMove: true },
@@ -2730,27 +2775,48 @@
       const ctx = getBandContext();
       if (!ctx || !ctx.vap) return;
       const pt = bandPointFromEvent(event);
-      if (pt.x < ctx.stripLeft || pt.x > ctx.plotRight) return;
+      if (pt.x > ctx.plotRight) return;
       if (pt.y < 0 || pt.y > bandPlotHeight()) return;
       const rawPrice = bandPriceAtY(pt.y, ctx);
       if (rawPrice == null) return;
 
+      // 只攔截點在 VAP 量條本身的點擊；量條左側的 K 棒區域放行給單根分價量選取，避免熱區重疊。
+      const coarsePointer = event.pointerType === "touch" || isCoarsePointer();
+      const tolX = coarsePointer ? 12 : 4;
       let mode = "create";
       const sel = state.bandSelection;
       if (sel) {
         const yHigh = candleSeries.priceToCoordinate(sel.high);
         const yLow = candleSeries.priceToCoordinate(sel.low);
-        const tol = event.pointerType === "touch" || isCoarsePointer() ? 16 : 9;
-        if (yHigh != null && Math.abs(pt.y - yHigh) <= tol) mode = "resizeHigh";
-        else if (yLow != null && Math.abs(pt.y - yLow) <= tol) mode = "resizeLow";
-        else if (
+        const tol = coarsePointer ? 16 : 9;
+        const nearHigh = yHigh != null && Math.abs(pt.y - yHigh) <= tol;
+        const nearLow = yLow != null && Math.abs(pt.y - yLow) <= tol;
+        if (nearHigh || nearLow) {
+          const edge = nearHigh ? sel.high : sel.low;
+          const edgeLeft = vapBarLeftNearPrice(edge, ctx);
+          const handleHit = pt.x >= ctx.plotRight - 24 - tolX;
+          if ((edgeLeft != null && pt.x >= edgeLeft - tolX) || handleHit) {
+            mode = nearHigh ? "resizeHigh" : "resizeLow";
+          } else if (isPointOnVapBinBar(pt, ctx, rawPrice, tolX)) {
+            mode = "create";
+          } else {
+            return;
+          }
+        } else if (
           yHigh != null &&
           yLow != null &&
           pt.y >= Math.min(yHigh, yLow) &&
-          pt.y <= Math.max(yHigh, yLow)
+          pt.y <= Math.max(yHigh, yLow) &&
+          isPointOnBandBars(pt, ctx, sel, tolX)
         ) {
           mode = "move";
+        } else if (isPointOnVapBinBar(pt, ctx, rawPrice, tolX)) {
+          mode = "create";
+        } else {
+          return;
         }
+      } else if (!isPointOnVapBinBar(pt, ctx, rawPrice, tolX)) {
+        return;
       }
 
       bandDrag = {
