@@ -864,25 +864,17 @@
     return key ? key.replace(/-/g, "/").slice(5) : formatTimestamp(tsSec, state.interval, state.market);
   }
 
-  function formatBandDateFull(tsSec) {
-    if (tsSec == null) return "--";
-    if (state.interval === "5m" || state.interval === "15m" || state.interval === "60m") {
-      return formatTimestamp(tsSec, state.interval, state.market);
-    }
-    return localDateKey(tsSec, state.market).replace(/-/g, "/");
-  }
-
   function computeBandLedger(visibleBars, vap, bandLow, bandHigh) {
     const entries = [];
     let total = 0;
     if (!vap || !vap.bins || !vap.bins.length || !(bandHigh > bandLow)) {
-      return { entries, total, firstPos: -1, crossPos: -1, depositDays: 0, cumThroughCross: 0, maxPos: -1, maxShare: 0, upShare: 0 };
+      return { entries, total, crossPos: -1, cumThroughCross: 0, maxPos: -1, maxShare: 0 };
     }
     const numBins = vap.bins.length;
     const minPrice = vap.bins[0].low;
     const binSize = vap.bins[0].high - vap.bins[0].low;
     if (!(binSize > 0)) {
-      return { entries, total, firstPos: -1, crossPos: -1, depositDays: 0, cumThroughCross: 0, maxPos: -1, maxShare: 0, upShare: 0 };
+      return { entries, total, crossPos: -1, cumThroughCross: 0, maxPos: -1, maxShare: 0 };
     }
     for (let pos = 0; pos < visibleBars.length; pos++) {
       const b = visibleBars[pos];
@@ -914,20 +906,16 @@
       total += contrib;
     }
 
-    let firstPos = -1;
     let crossPos = -1;
     let cum = 0;
     let cumThroughCross = 0;
-    let depositDays = 0;
     let maxPos = -1;
     let maxContrib = 0;
-    let upVol80 = 0;
     const target80 = total * 0.8;
     for (const e of entries) {
       cum += e.contrib;
       e.cumAbs = cum;
       e.cumPct = total > 0 ? (cum / total) * 100 : 0;
-      if (e.contrib > 0 && firstPos === -1) firstPos = e.pos;
       if (crossPos === -1 && total > 0 && cum >= target80) {
         crossPos = e.pos;
       }
@@ -936,24 +924,19 @@
     if (crossPos !== -1) {
       for (const e of entries) {
         if (e.pos > crossPos) break;
-        if (e.contrib > 0) depositDays += 1;
         if (e.contrib > maxContrib) {
           maxContrib = e.contrib;
           maxPos = e.pos;
         }
-        if (e.isUp) upVol80 += e.contrib;
       }
     }
     return {
       entries,
       total,
-      firstPos,
       crossPos,
-      depositDays,
       cumThroughCross,
       maxPos,
       maxShare: cumThroughCross > 0 ? maxContrib / cumThroughCross : 0,
-      upShare: cumThroughCross > 0 ? upVol80 / cumThroughCross : 0,
     };
   }
 
@@ -1006,11 +989,11 @@
     return true;
   }
 
-  function drawBandPriceHighlight(ctx, band, plotRight) {
+  function drawBandPriceHighlight(ctx, band, plotRight, total) {
     const yTopRaw = candleSeries.priceToCoordinate(band.high);
     const yBotRaw = candleSeries.priceToCoordinate(band.low);
     if (yTopRaw == null && yBotRaw == null) return;
-    const plotH = getVolumePaneMetrics(chartContainer.clientHeight).plotH;
+    const { plotH, paneTop } = getVolumePaneMetrics(chartContainer.clientHeight);
     const yTop = yTopRaw == null ? 0 : Math.max(0, Math.min(plotH, yTopRaw));
     const yBot = yBotRaw == null ? plotH : Math.max(0, Math.min(plotH, yBotRaw));
     ctx.save();
@@ -1035,11 +1018,33 @@
     ctx.textBaseline = "alphabetic";
     ctx.fillText(formatPrice(band.high), plotRight - 8, yTop < 16 ? yTop + 15 : yTop - 5);
     ctx.fillText(formatPrice(band.low), plotRight - 8, yBot > plotH - 8 ? yBot - 5 : yBot + 15);
+    // 總量直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）
+    if (total != null && Number.isFinite(total)) {
+      const label = `總量 ${formatVolume(total)}`;
+      const tw = ctx.measureText(label).width;
+      const w = tw + 12;
+      const h = 18;
+      const x = Math.max(4, plotRight - w - 8);
+      let y = yBot + 20;
+      if (y + h > paneTop - 2) y = Math.max(2, yBot - h - 4);
+      ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 5);
+      else ctx.rect(x, y, w, h);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#e2e8f0";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, x + 6, y + h / 2 + 0.5);
+    }
     ctx.restore();
   }
 
   function drawBandVolumeOverlay(ctx, opts) {
-    const { ledger, band, visibleBars, fromIdx, toIdx, width, height, plotRight, compactVap, palette } = opts;
+    const { ledger, visibleBars, height, plotRight, palette } = opts;
     const pane = getVolumePaneMetrics(height);
     const timeScaleApi = chart.timeScale();
     const xs = [];
@@ -1085,7 +1090,7 @@
       ctx.fillText(`${pct}%`, plotRight - 6, pct === 100 ? y + 12 : y - 3);
     }
 
-    // 非進帳量柱變暗、進帳段疊色
+    // 非進帳量柱由主圖遮罩壓暗；進帳量柱整根重畫亮色，再疊上進帳段
     for (let i = 0; i < ledger.entries.length; i++) {
       const e = ledger.entries[i];
       const x = xs[i];
@@ -1094,11 +1099,12 @@
       if (e.contrib > 0) {
         const ySegTop = volumeSeries.priceToCoordinate(e.contrib);
         if (ySegTop == null) continue;
+        if (yBarTop != null && visibleBars[i]) {
+          ctx.fillStyle = volumeColorForBar(visibleBars[i]);
+          ctx.fillRect(x - bodyW / 2, yBarTop, bodyW, Math.max(1, pane.baseline - yBarTop));
+        }
         ctx.fillStyle = segColor(e);
         ctx.fillRect(x - bodyW / 2, ySegTop, bodyW, Math.max(1, pane.baseline - ySegTop));
-      } else if (yBarTop != null) {
-        ctx.fillStyle = "rgba(3, 6, 10, 0.5)";
-        ctx.fillRect(x - bodyW / 2, yBarTop, bodyW, Math.max(0, pane.baseline - yBarTop));
       }
     }
 
@@ -1174,7 +1180,7 @@
       }
     }
 
-    // 標註：80% 交叉點（優先）、最大單日、首次進帳、存錢日數區間
+    // 標註：只剩最大單日旗標。達 80% 交叉點、首次進帳與存錢日數不再標文字，累積線越過 80% 虛線與進帳虛線框本身即位置與日數。
     if (ledger.total > 0 && ledger.crossPos !== -1) {
       const placed = [];
       const dot = (x, y, r, fill) => {
@@ -1188,89 +1194,73 @@
         ctx.stroke();
         ctx.restore();
       };
-      const crossEntry = ledger.entries[ledger.crossPos];
-      const crossX = xs[ledger.crossPos];
-      if (crossX != null) {
-        const y80 = pane.yForPct(80);
-        dot(crossX, y80, 4.5, "#38bdf8");
-        drawBandLabelPill(ctx, `${formatBandDate(crossEntry.time)} 達80%`, crossX, y80 - 16, placed);
-      }
-      if (!compactVap && ledger.maxPos !== -1 && xs[ledger.maxPos] != null) {
+      if (ledger.maxPos !== -1 && xs[ledger.maxPos] != null) {
         const me = ledger.entries[ledger.maxPos];
-        const beforePct = me.pos > 0 ? ledger.entries[me.pos - 1].cumPct || 0 : 0;
-        const midY = pane.yForPct((beforePct + (me.cumPct || 0)) / 2);
-        dot(xs[me.pos], midY, 4, segColor(me));
-        drawBandLabelPill(
-          ctx,
-          `${formatBandDate(me.time)} 最大單日 · ${Math.round(ledger.maxShare * 100)}%`,
-          xs[me.pos],
-          midY - 16,
-          placed
+        const segTopY = volumeSeries.priceToCoordinate(me.contrib);
+        const barTopY = segTopY != null && Number.isFinite(segTopY) ? segTopY : pane.baseline;
+        let flagRect = null;
+        if (drawBandLabelPill(ctx, `⛳️${Math.round(ledger.maxShare * 100)}%`, xs[me.pos], pane.paneTop + 13, placed)) {
+          flagRect = placed[placed.length - 1];
+        }
+        if (flagRect) {
+          const yEnd = flagRect.y + flagRect.h;
+          const yStart = Math.max(barTopY, yEnd + 2);
+          if (yStart > yEnd + 4) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(248, 250, 252, 0.9)";
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(xs[me.pos], yStart);
+            ctx.lineTo(xs[me.pos], yEnd);
+            ctx.stroke();
+            ctx.restore();
+          }
+          const beforePct = me.pos > 0 ? ledger.entries[me.pos - 1].cumPct || 0 : 0;
+          const midY = pane.yForPct((beforePct + (me.cumPct || 0)) / 2);
+          dot(xs[me.pos], midY, 4, segColor(me));
+        }
+      }
+    }
+
+    ctx.restore();
+
+    // 進帳日 K 棒重畫在遮罩之上；達八成後的尾巴維持壓暗（累積折線已在上方量區畫完，不受此重畫影響）
+    if (ledger.crossPos !== -1 || ledger.total > 0) {
+      let candleBodyW = Math.floor(spacing * 0.8);
+      if (candleBodyW > 1 && candleBodyW % 2 === 0) candleBodyW -= 1;
+      candleBodyW = Math.max(1, candleBodyW);
+      ctx.save();
+      for (let i = 0; i < ledger.entries.length; i++) {
+        const e = ledger.entries[i];
+        if (!(e.contrib > 0)) continue;
+        if (ledger.crossPos !== -1 && e.pos > ledger.crossPos) continue;
+        const x = xs[i];
+        const bar = visibleBars[i];
+        if (x == null || !bar) continue;
+        const yHigh = candleSeries.priceToCoordinate(bar.high);
+        const yLow = candleSeries.priceToCoordinate(bar.low);
+        const yOpen = candleSeries.priceToCoordinate(bar.open);
+        const yClose = candleSeries.priceToCoordinate(bar.close);
+        if (yHigh == null || yLow == null || yOpen == null || yClose == null) continue;
+        const color = e.isUp ? palette.up : palette.down;
+        const xCenter = Math.round(x) + 0.5;
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(xCenter, yHigh);
+        ctx.lineTo(xCenter, yLow);
+        ctx.stroke();
+        ctx.fillRect(
+          Math.round(xCenter - candleBodyW / 2) - 0.5,
+          Math.min(yOpen, yClose),
+          candleBodyW,
+          Math.max(1, Math.abs(yClose - yOpen))
         );
       }
-      if (!compactVap && ledger.firstPos !== -1 && xs[ledger.firstPos] != null) {
-        const fe = ledger.entries[ledger.firstPos];
-        dot(xs[ledger.firstPos], pane.baseline - 2, 3, "#38bdf8");
-        drawBandLabelPill(ctx, `${formatBandDate(fe.time)} 首次進帳`, xs[ledger.firstPos] + 30, pane.baseline - 14, placed, false);
-      }
-      if (!compactVap && ledger.firstPos !== -1 && xs[ledger.crossPos] != null && xs[ledger.firstPos] != null) {
-        const midPos = Math.floor((ledger.firstPos + ledger.crossPos) / 2);
-        const midEntry = ledger.entries[midPos];
-        const xMid = (xs[ledger.firstPos] + xs[ledger.crossPos]) / 2;
-        const yMid = pane.yForPct(midEntry ? midEntry.cumPct || 0 : 0) - 18;
-        drawBandLabelPill(ctx, `${ledger.depositDays} 個存錢日`, xMid, Math.max(pane.paneTop + 12, yMid), placed);
-      }
+      ctx.restore();
     }
-
-    // 量區左上小字條（取代獨立面板）
-    const firstBar = state.bars[fromIdx];
-    const lastBar = state.bars[toIdx];
-    let chipLines;
-    if (ledger.total <= 0) {
-      chipLines = [`${formatPrice(band.low)} 至 ${formatPrice(band.high)} · 可見範圍內無成交`];
-    } else {
-      const crossEntry = ledger.crossPos !== -1 ? ledger.entries[ledger.crossPos] : null;
-      const parts = [
-        `${formatPrice(band.low)} 至 ${formatPrice(band.high)}`,
-        `總量 ${formatVolume(ledger.total)}`,
-        `可見 ${formatBandDateFull(firstBar ? firstBar.time : null)} 至 ${formatBandDateFull(lastBar ? lastBar.time : null)}`,
-        crossEntry ? `達80% ${formatBandDate(crossEntry.time)}` : "未達80%",
-        `${ledger.depositDays} 存錢日`,
-        `最大單日 ${Math.round(ledger.maxShare * 100)}%`,
-        `上漲 ${Math.round(ledger.upShare * 100)}%`,
-      ];
-      ctx.font = "600 12px -apple-system, sans-serif";
-      const joined = parts.join(" · ");
-      if (ctx.measureText(joined).width <= plotRight - 24) {
-        chipLines = [joined];
-      } else {
-        chipLines = [parts.slice(0, 4).join(" · "), parts.slice(4).join(" · ")];
-      }
-    }
-    ctx.save();
-    ctx.font = compactVap ? "600 11px -apple-system, sans-serif" : "600 12px -apple-system, sans-serif";
-    let chipW = 0;
-    for (const line of chipLines) chipW = Math.max(chipW, ctx.measureText(line).width);
-    const chipH = chipLines.length * 16 + 8;
-    const chipX = 8;
-    const chipY = pane.paneTop + 6;
-    ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
-    ctx.strokeStyle = "rgba(125, 211, 252, 0.35)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    if (typeof ctx.roundRect === "function") ctx.roundRect(chipX, chipY, chipW + 16, chipH, 6);
-    else ctx.rect(chipX, chipY, chipW + 16, chipH);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = "#e2e8f0";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "alphabetic";
-    chipLines.forEach((line, i) => {
-      ctx.fillText(line, chipX + 8, chipY + 16 + i * 16);
-    });
-    ctx.restore();
-
-    ctx.restore();
   }
 
   // ---------------- 單根 K 棒分價量：高亮、快取與查詢 ----------------
@@ -1784,6 +1774,17 @@
       stripLeft: plotRight - maxBarWidth,
     };
 
+    // 價位帶模式：先比照單根分價量選取壓一層半透明黑遮罩，VAP、價位帶標示、進帳量柱與累積折線隨後逐一重畫在遮罩之上（座標軸不受影響）
+    if (bandLedger && state.bandSelection && !selBar) {
+      const timeScaleApi = chart.timeScale();
+      const timeScaleHeight = typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+      const plotBottom = timeScaleHeight > 0 ? height - timeScaleHeight : height;
+      vapCtx.save();
+      vapCtx.fillStyle = "rgba(2, 6, 14, 0.64)";
+      vapCtx.fillRect(0, 0, plotRight, plotBottom);
+      vapCtx.restore();
+    }
+
     if (vap) {
       // Draw horizontal price profile bars anchored to the right side of plot area
       for (const bin of vap.bins) {
@@ -1851,17 +1852,12 @@
     }
 
     if (bandLedger && state.bandSelection) {
-      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight);
+      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight, bandLedger.total);
       drawBandVolumeOverlay(vapCtx, {
         ledger: bandLedger,
-        band: state.bandSelection,
         visibleBars,
-        fromIdx,
-        toIdx,
-        width,
         height,
         plotRight,
-        compactVap,
         palette,
       });
     }
