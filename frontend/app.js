@@ -186,6 +186,21 @@
     return "rgba(92, 107, 127, 0.45)";
   }
 
+  // 價位量能源進帳段使用打亮的量能等級色，量柱其餘部分使用同色系低透明度底色；
+  // 段落只表示量能等級與進帳高度，不再以當根 K 棒最終漲跌替整段染色
+  function volumeGradeColors(bar) {
+    if (bar && bar.volume_grade === "ultra_high") {
+      return { bright: "#e040fb", dim: "rgba(224, 64, 251, 0.35)" };
+    }
+    if (bar && bar.volume_grade === "high") {
+      return { bright: "#f59e0b", dim: "rgba(245, 158, 11, 0.38)" };
+    }
+    if (bar && bar.volume_grade === "normal") {
+      return { bright: "rgba(56, 189, 248, 0.96)", dim: "rgba(56, 189, 248, 0.38)" };
+    }
+    return { bright: "rgba(148, 163, 184, 0.92)", dim: "rgba(92, 107, 127, 0.3)" };
+  }
+
   function markerStyleForSignal(signal) {
     if (signal === "effort_no_result") {
       return { color: "#f9fafb", shape: "circle", text: "🐢" };
@@ -868,13 +883,13 @@
     const entries = [];
     let total = 0;
     if (!vap || !vap.bins || !vap.bins.length || !(bandHigh > bandLow)) {
-      return { entries, total, maxPos: -1, maxShare: 0 };
+      return { entries, total, buyVol: 0, buyShare: 0, maxPos: -1, maxShare: 0 };
     }
     const numBins = vap.bins.length;
     const minPrice = vap.bins[0].low;
     const binSize = vap.bins[0].high - vap.bins[0].low;
     if (!(binSize > 0)) {
-      return { entries, total, maxPos: -1, maxShare: 0 };
+      return { entries, total, buyVol: 0, buyShare: 0, maxPos: -1, maxShare: 0 };
     }
     for (let pos = 0; pos < visibleBars.length; pos++) {
       const b = visibleBars[pos];
@@ -908,7 +923,9 @@
 
     let maxPos = -1;
     let maxContrib = 0;
+    let buyVol = 0;
     for (const e of entries) {
+      if (e.isUp) buyVol += e.contrib;
       if (e.contrib > maxContrib) {
         maxContrib = e.contrib;
         maxPos = e.pos;
@@ -917,6 +934,8 @@
     return {
       entries,
       total,
+      buyVol,
+      buyShare: total > 0 ? buyVol / total : 0,
       maxPos,
       maxShare: total > 0 ? maxContrib / total : 0,
     };
@@ -967,7 +986,7 @@
     return true;
   }
 
-  function drawBandPriceHighlight(ctx, band, plotRight, total) {
+  function drawBandPriceHighlight(ctx, band, plotRight, total, buyShare) {
     const yTopRaw = candleSeries.priceToCoordinate(band.high);
     const yBotRaw = candleSeries.priceToCoordinate(band.low);
     if (yTopRaw == null && yBotRaw == null) return;
@@ -996,9 +1015,14 @@
     ctx.textBaseline = "alphabetic";
     ctx.fillText(formatPrice(band.high), plotRight - 8, yTop < 16 ? yTop + 15 : yTop - 5);
     ctx.fillText(formatPrice(band.low), plotRight - 8, yBot > plotH - 8 ? yBot - 5 : yBot + 15);
-    // 總量直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）
+    // 總量與買盤佔比直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）
     if (total != null && Number.isFinite(total)) {
-      const label = `總量 ${formatVolume(total)}`;
+      const buyPct =
+        total > 0 && buyShare != null && Number.isFinite(buyShare)
+          ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
+          : null;
+      const label =
+        buyPct == null ? `總量 ${formatVolume(total)}` : `總量 ${formatVolume(total)}（買 ${buyPct}%）`;
       const tw = ctx.measureText(label).width;
       const w = tw + 12;
       const h = 18;
@@ -1041,8 +1065,7 @@
     if (!(spacing > 0)) spacing = fallbackSpacing || 8;
     const bodyW = Math.max(1, spacing * 0.65);
     const y0 = volumeSeries.priceToCoordinate(0);
-    const segColor = (e) => (e.isUp ? palette.upVapStrong : palette.downVapStrong);
-    // 進帳段為估算值，高度上限為量柱本體的 95%，不畫滿整根（保留底層量柱色提示這是估算）
+    // 進帳段為估算值，高度上限為量柱本體的 95%，不畫滿整根（保留頂部低透明度底色提示這是估算）
     const cappedSegTopY = (contrib, volume) => {
       const ySeg = volumeSeries.priceToCoordinate(contrib);
       if (ySeg == null) return null;
@@ -1057,7 +1080,7 @@
     ctx.rect(0, pane.paneTop, plotRight, Math.max(0, pane.baseline - pane.paneTop + 4));
     ctx.clip();
 
-    // 非進帳量柱由主圖遮罩壓暗；進帳量柱整根重畫亮色，再疊上進帳段
+    // 非進帳量柱由主圖遮罩壓暗；進帳量柱整根以同色系低透明度底色重畫，再由底部疊上打亮的量能等級色進帳段
     for (let i = 0; i < ledger.entries.length; i++) {
       const e = ledger.entries[i];
       const x = xs[i];
@@ -1066,11 +1089,12 @@
       if (e.contrib > 0) {
         const ySegTop = cappedSegTopY(e.contrib, e.volume);
         if (ySegTop == null) continue;
+        const grade = volumeGradeColors(visibleBars[i]);
         if (yBarTop != null && visibleBars[i]) {
-          ctx.fillStyle = volumeColorForBar(visibleBars[i]);
+          ctx.fillStyle = grade.dim;
           ctx.fillRect(x - bodyW / 2, yBarTop, bodyW, Math.max(1, pane.baseline - yBarTop));
         }
-        ctx.fillStyle = segColor(e);
+        ctx.fillStyle = grade.bright;
         ctx.fillRect(x - bodyW / 2, ySegTop, bodyW, Math.max(1, pane.baseline - ySegTop));
       }
     }
@@ -1137,7 +1161,7 @@
 
     ctx.restore();
 
-    // 進帳日 K 棒重畫在遮罩之上，與量區進帳段一致
+    // 進帳日 K 棒重畫在遮罩之上，保留 K 棒本身的漲跌色；量區進帳段改用量能等級色，不再跟隨當日漲跌
     if (ledger.total > 0) {
       let candleBodyW = Math.floor(spacing * 0.8);
       if (candleBodyW > 1 && candleBodyW % 2 === 0) candleBodyW -= 1;
@@ -1763,7 +1787,7 @@
     }
 
     if (bandLedger && state.bandSelection) {
-      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight, bandLedger.total);
+      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight, bandLedger.total, bandLedger.buyShare);
       drawBandVolumeOverlay(vapCtx, {
         ledger: bandLedger,
         visibleBars,
