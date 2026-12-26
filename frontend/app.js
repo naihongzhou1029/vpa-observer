@@ -868,13 +868,13 @@
     const entries = [];
     let total = 0;
     if (!vap || !vap.bins || !vap.bins.length || !(bandHigh > bandLow)) {
-      return { entries, total, crossPos: -1, cumThroughCross: 0, maxPos: -1, maxShare: 0 };
+      return { entries, total, maxPos: -1, maxShare: 0 };
     }
     const numBins = vap.bins.length;
     const minPrice = vap.bins[0].low;
     const binSize = vap.bins[0].high - vap.bins[0].low;
     if (!(binSize > 0)) {
-      return { entries, total, crossPos: -1, cumThroughCross: 0, maxPos: -1, maxShare: 0 };
+      return { entries, total, maxPos: -1, maxShare: 0 };
     }
     for (let pos = 0; pos < visibleBars.length; pos++) {
       const b = visibleBars[pos];
@@ -906,37 +906,19 @@
       total += contrib;
     }
 
-    let crossPos = -1;
-    let cum = 0;
-    let cumThroughCross = 0;
     let maxPos = -1;
     let maxContrib = 0;
-    const target80 = total * 0.8;
     for (const e of entries) {
-      cum += e.contrib;
-      e.cumAbs = cum;
-      e.cumPct = total > 0 ? (cum / total) * 100 : 0;
-      if (crossPos === -1 && total > 0 && cum >= target80) {
-        crossPos = e.pos;
-      }
-    }
-    cumThroughCross = crossPos !== -1 ? entries[crossPos].cumAbs : cum;
-    if (crossPos !== -1) {
-      for (const e of entries) {
-        if (e.pos > crossPos) break;
-        if (e.contrib > maxContrib) {
-          maxContrib = e.contrib;
-          maxPos = e.pos;
-        }
+      if (e.contrib > maxContrib) {
+        maxContrib = e.contrib;
+        maxPos = e.pos;
       }
     }
     return {
       entries,
       total,
-      crossPos,
-      cumThroughCross,
       maxPos,
-      maxShare: cumThroughCross > 0 ? maxContrib / cumThroughCross : 0,
+      maxShare: total > 0 ? maxContrib / total : 0,
     };
   }
 
@@ -948,11 +930,7 @@
     const y0 = volumeSeries.priceToCoordinate(0);
     const baseline = (y0 != null && Number.isFinite(y0) ? y0 : plotH) - 2;
     const topLimit = paneTop + 4;
-    const yForPct = (p) => {
-      const pct = Math.min(100, Math.max(0, p));
-      return baseline - (pct / 100) * Math.max(0, baseline - topLimit);
-    };
-    return { paneTop, baseline, topLimit, plotH, yForPct };
+    return { paneTop, baseline, topLimit, plotH };
   }
 
   function drawBandLabelPill(ctx, text, cx, cy, placed, alignCenter = true) {
@@ -1063,32 +1041,21 @@
     if (!(spacing > 0)) spacing = fallbackSpacing || 8;
     const bodyW = Math.max(1, spacing * 0.65);
     const y0 = volumeSeries.priceToCoordinate(0);
-    const segColor = (e) => {
-      if (!e || ledger.crossPos === -1 || e.pos > ledger.crossPos) return "rgba(148, 163, 184, 0.75)";
-      return e.isUp ? palette.upVapStrong : palette.downVapStrong;
+    const segColor = (e) => (e.isUp ? palette.upVapStrong : palette.downVapStrong);
+    // 進帳段為估算值，高度上限為量柱本體的 95%，不畫滿整根（保留底層量柱色提示這是估算）
+    const cappedSegTopY = (contrib, volume) => {
+      const ySeg = volumeSeries.priceToCoordinate(contrib);
+      if (ySeg == null) return null;
+      const yVol = volumeSeries.priceToCoordinate(volume);
+      if (yVol == null) return ySeg;
+      const maxSegH = (pane.baseline - yVol) * 0.95;
+      return pane.baseline - Math.min(Math.max(0, pane.baseline - ySeg), Math.max(0, maxSegH));
     };
 
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, pane.paneTop, plotRight, Math.max(0, pane.baseline - pane.paneTop + 4));
     ctx.clip();
-
-    // 80% 與 100% 參考線
-    ctx.font = "600 11px -apple-system, sans-serif";
-    ctx.textAlign = "right";
-    for (const pct of [80, 100]) {
-      const y = pane.yForPct(pct);
-      ctx.strokeStyle = pct === 80 ? "rgba(226, 232, 240, 0.55)" : "rgba(226, 232, 240, 0.18)";
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(plotRight, y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = "rgba(226, 232, 240, 0.75)";
-      ctx.fillText(`${pct}%`, plotRight - 6, pct === 100 ? y + 12 : y - 3);
-    }
 
     // 非進帳量柱由主圖遮罩壓暗；進帳量柱整根重畫亮色，再疊上進帳段
     for (let i = 0; i < ledger.entries.length; i++) {
@@ -1097,7 +1064,7 @@
       if (x == null) continue;
       const yBarTop = volumeSeries.priceToCoordinate(e.volume);
       if (e.contrib > 0) {
-        const ySegTop = volumeSeries.priceToCoordinate(e.contrib);
+        const ySegTop = cappedSegTopY(e.contrib, e.volume);
         if (ySegTop == null) continue;
         if (yBarTop != null && visibleBars[i]) {
           ctx.fillStyle = volumeColorForBar(visibleBars[i]);
@@ -1108,8 +1075,8 @@
       }
     }
 
-    // 虛線框：連續進帳組合併，達 80% 後不框，K 棒過窄省略
-    if (ledger.crossPos !== -1 && bodyW >= 5) {
+    // 虛線框：連續進帳組合併，K 棒過窄省略
+    if (ledger.entries.length && bodyW >= 5) {
       ctx.strokeStyle = "rgba(125, 211, 252, 0.95)";
       ctx.lineWidth = 1.2;
       ctx.setLineDash([4, 3]);
@@ -1121,13 +1088,13 @@
         if (xL == null || xR == null) return;
         let yMin = Infinity;
         for (let i = runStart; i <= runEnd; i++) {
-          const yT = volumeSeries.priceToCoordinate(ledger.entries[i].contrib);
+          const yT = cappedSegTopY(ledger.entries[i].contrib, ledger.entries[i].volume);
           if (yT != null && yT < yMin) yMin = yT;
         }
         if (!Number.isFinite(yMin)) return;
         ctx.strokeRect(xL - bodyW / 2 - 2, yMin - 2, xR - xL + bodyW + 4, pane.baseline - yMin + 4);
       };
-      for (let i = 0; i <= ledger.crossPos; i++) {
+      for (let i = 0; i < ledger.entries.length; i++) {
         if (ledger.entries[i].contrib > 0) {
           if (runStart === -1) runStart = i;
         } else {
@@ -1135,68 +1102,16 @@
           runStart = -1;
         }
       }
-      flushRun(ledger.crossPos);
+      flushRun(ledger.entries.length - 1);
       ctx.setLineDash([]);
     }
 
-    // 累積階梯線
-    if (ledger.total > 0 && xs.length) {
-      ctx.lineWidth = 2;
-      let prevX = xs[0] != null ? Math.max(0, xs[0] - bodyW / 2) : 0;
-      let prevPct = 0;
-      for (let i = 0; i < ledger.entries.length; i++) {
-        const e = ledger.entries[i];
-        const x = xs[i];
-        if (x == null) continue;
-        const currPct = e.cumPct || 0;
-        const after80 = ledger.crossPos !== -1 && i > ledger.crossPos;
-        ctx.strokeStyle = after80 ? "rgba(148, 163, 184, 0.75)" : "rgba(56, 189, 248, 0.85)";
-        ctx.setLineDash(after80 ? [3, 3] : []);
-        ctx.beginPath();
-        ctx.moveTo(prevX, pane.yForPct(prevPct));
-        ctx.lineTo(x, pane.yForPct(prevPct));
-        ctx.stroke();
-        ctx.strokeStyle = segColor(e);
-        ctx.beginPath();
-        ctx.moveTo(x, pane.yForPct(prevPct));
-        ctx.lineTo(x, pane.yForPct(currPct));
-        ctx.stroke();
-        ctx.setLineDash([]);
-        prevX = x;
-        prevPct = currPct;
-      }
-      const lastX = xs[xs.length - 1];
-      if (lastX != null) {
-        ctx.strokeStyle =
-          ledger.crossPos !== -1 && ledger.entries.length - 1 > ledger.crossPos
-            ? "rgba(148, 163, 184, 0.75)"
-            : "rgba(56, 189, 248, 0.85)";
-        if (ledger.crossPos !== -1 && ledger.entries.length - 1 > ledger.crossPos) ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(prevX, pane.yForPct(prevPct));
-        ctx.lineTo(Math.min(plotRight, lastX + bodyW / 2), pane.yForPct(prevPct));
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-    }
-
-    // 標註：只剩最大單日旗標。達 80% 交叉點、首次進帳與存錢日數不再標文字，累積線越過 80% 虛線與進帳虛線框本身即位置與日數。
-    if (ledger.total > 0 && ledger.crossPos !== -1) {
+    // 標註：只剩最大單日旗標；首次進帳與存錢日數不再標文字，改由進帳虛線框本身表示。
+    if (ledger.total > 0) {
       const placed = [];
-      const dot = (x, y, r, fill) => {
-        ctx.save();
-        ctx.fillStyle = fill;
-        ctx.strokeStyle = "#f8fafc";
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      };
       if (ledger.maxPos !== -1 && xs[ledger.maxPos] != null) {
         const me = ledger.entries[ledger.maxPos];
-        const segTopY = volumeSeries.priceToCoordinate(me.contrib);
+        const segTopY = cappedSegTopY(me.contrib, me.volume);
         const barTopY = segTopY != null && Number.isFinite(segTopY) ? segTopY : pane.baseline;
         let flagRect = null;
         if (drawBandLabelPill(ctx, `⛳️${Math.round(ledger.maxShare * 100)}%`, xs[me.pos], pane.paneTop + 13, placed)) {
@@ -1216,17 +1131,14 @@
             ctx.stroke();
             ctx.restore();
           }
-          const beforePct = me.pos > 0 ? ledger.entries[me.pos - 1].cumPct || 0 : 0;
-          const midY = pane.yForPct((beforePct + (me.cumPct || 0)) / 2);
-          dot(xs[me.pos], midY, 4, segColor(me));
         }
       }
     }
 
     ctx.restore();
 
-    // 進帳日 K 棒重畫在遮罩之上；達八成後的尾巴維持壓暗（累積折線已在上方量區畫完，不受此重畫影響）
-    if (ledger.crossPos !== -1 || ledger.total > 0) {
+    // 進帳日 K 棒重畫在遮罩之上，與量區進帳段一致
+    if (ledger.total > 0) {
       let candleBodyW = Math.floor(spacing * 0.8);
       if (candleBodyW > 1 && candleBodyW % 2 === 0) candleBodyW -= 1;
       candleBodyW = Math.max(1, candleBodyW);
@@ -1234,7 +1146,6 @@
       for (let i = 0; i < ledger.entries.length; i++) {
         const e = ledger.entries[i];
         if (!(e.contrib > 0)) continue;
-        if (ledger.crossPos !== -1 && e.pos > ledger.crossPos) continue;
         const x = xs[i];
         const bar = visibleBars[i];
         if (x == null || !bar) continue;
