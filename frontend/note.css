@@ -235,6 +235,40 @@ textarea {
   color: var(--text-primary);
 }
 
+.note-export-btn {
+  flex-shrink: 0;
+  border-color: rgba(56, 189, 248, 0.5);
+  background: var(--accent-dim);
+  color: #7dd3fc;
+  font-weight: 700;
+}
+
+.note-export-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.28);
+  color: #e0f2fe;
+}
+
+.note-export-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.note-export-recommend {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.note-export-recommend.hidden {
+  display: none;
+}
+
 /* ---------- banners ---------- */
 
 .note-banner {
@@ -1131,6 +1165,10 @@ textarea {
   .note-date-picker select {
     max-width: 140px;
   }
+  .note-head-right {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
   .note-toolbar {
     flex-wrap: wrap;
     padding: 3px 6px;
@@ -1207,7 +1245,10 @@ textarea {
     justify-content: space-between;
   }
   .note-name {
-    max-width: 34vw;
+    max-width: 24vw;
+  }
+  .note-date-picker select {
+    max-width: 118px;
   }
   .note-back {
     display: none;
@@ -1240,5 +1281,253 @@ textarea {
     right: 12px;
     bottom: calc(44px + env(safe-area-inset-bottom));
     text-align: center;
+  }
+}
+
+/* ---------- 匯出 PDF（列印版面，畫面只當匯出容器，平時不顯示） ---------- */
+
+.note-print {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 18mm 16mm;
+  }
+
+  html,
+  body {
+    height: auto;
+    overflow: visible;
+    background: #fff;
+  }
+
+  body.note-page {
+    display: block;
+    min-height: 0;
+    overflow: visible;
+    padding-top: 0;
+    color: #111827;
+  }
+
+  body.note-page > *:not(.note-print) {
+    display: none !important;
+  }
+
+  .note-print {
+    display: block;
+    color: #111827;
+    font-family: "PingFang TC", "PingFang SC", "Noto Sans TC",
+      "Microsoft JhengHei", sans-serif;
+    font-size: 11.5pt;
+    line-height: 1.85;
+    overflow-wrap: anywhere;
+  }
+
+  .note-print-eyebrow {
+    color: #6b7280;
+    font-size: 9pt;
+    font-weight: 700;
+    letter-spacing: 2px;
+  }
+
+  .note-print-title {
+    margin: 2mm 0 1mm;
+    color: #111827;
+    font-size: 22pt;
+    font-weight: 800;
+    line-height: 1.35;
+  }
+
+  .note-print-meta {
+    color: #4b5563;
+    font-size: 11pt;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .note-print-rule {
+    margin: 4mm 0 6mm;
+    border: none;
+    border-top: 2px solid #111827;
+  }
+
+  .note-print-foot {
+    margin-top: 10mm;
+    padding-top: 3mm;
+    border-top: 1px solid #d1d5db;
+    color: #6b7280;
+    font-size: 9pt;
+    text-align: right;
+  }
+
+  .note-print-body h1,
+  .note-print-body h2,
+  .note-print-body h3,
+  .note-print-body h4,
+  .note-print-body h5,
+  .note-print-body h6 {
+    color: #111827;
+    font-weight: 800;
+    line-height: 1.45;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .note-print-body h1 {
+    margin: 8mm 0 3mm;
+    padding-bottom: 1.5mm;
+    border-bottom: 1px solid #9ca3af;
+    font-size: 17pt;
+  }
+
+  .note-print-body h2 {
+    margin: 7mm 0 2.5mm;
+    font-size: 14.5pt;
+  }
+
+  .note-print-body h3 {
+    margin: 6mm 0 2mm;
+    font-size: 12.5pt;
+  }
+
+  .note-print-body h4,
+  .note-print-body h5,
+  .note-print-body h6 {
+    margin: 5mm 0 2mm;
+    font-size: 11.5pt;
+  }
+
+  .note-print-body p {
+    margin: 0 0 3.5mm;
+    orphans: 2;
+    widows: 2;
+  }
+
+  .note-print-body ul,
+  .note-print-body ol {
+    margin: 0 0 3.5mm;
+    padding-left: 7mm;
+  }
+
+  .note-print-body li {
+    margin-bottom: 1.5mm;
+    orphans: 2;
+    widows: 2;
+  }
+
+  .note-print-body li > ul,
+  .note-print-body li > ol {
+    margin-top: 1.5mm;
+    margin-bottom: 0;
+  }
+
+  .note-print-body blockquote {
+    margin: 0 0 3.5mm;
+    padding: 1mm 0 1mm 4mm;
+    border-left: 3px solid #6b7280;
+    color: #374151;
+  }
+
+  .note-print-body blockquote > :last-child {
+    margin-bottom: 0;
+  }
+
+  .note-print-body a {
+    color: #1d4ed8;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .note-print-body code {
+    padding: 0.5mm 1.2mm;
+    border-radius: 3px;
+    background: #f3f4f6;
+    color: #111827;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+  }
+
+  .note-print-body pre {
+    margin: 0 0 4mm;
+    padding: 3mm 4mm;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    background: #f9fafb;
+    color: #111827;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 9.5pt;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .note-print-body pre code {
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .note-print-body hr {
+    margin: 6mm 0;
+    border: none;
+    border-top: 1px solid #9ca3af;
+  }
+
+  .note-print-body img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 3mm auto 4mm;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 橫式時頁面較矮：標題區收緊，圖片另以高度上限收斂，避免每頁只剩圖或大片留白 */
+  .note-print.is-landscape .note-print-title {
+    font-size: 19pt;
+  }
+
+  .note-print.is-landscape .note-print-rule {
+    margin: 3mm 0 4mm;
+  }
+
+  .note-print.is-landscape .note-print-body h1 {
+    margin-top: 5mm;
+  }
+
+  .note-print.is-landscape .note-print-body img {
+    width: auto;
+    max-height: 126mm;
+  }
+
+  .note-print-body table {
+    width: 100%;
+    margin: 0 0 4mm;
+    border-collapse: collapse;
+    font-size: 10.5pt;
+  }
+
+  .note-print-body th,
+  .note-print-body td {
+    padding: 1.8mm 2.5mm;
+    border: 1px solid #9ca3af;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .note-print-body th {
+    background: #f3f4f6;
+    font-weight: 700;
+  }
+
+  .note-print-body input[type="checkbox"] {
+    margin-right: 2mm;
+  }
+
+  .note-print-body del {
+    color: #6b7280;
   }
 }

@@ -10,7 +10,7 @@
   <title>投資筆記 · VPA-Observer</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/note.css?v=20261224f" />
+  <link rel="stylesheet" href="/static/note.css?v=20261224i" />
   <script type="importmap">
     {
       "imports": {
@@ -43,6 +43,7 @@
         <i class="note-status-dot"></i>
         <span id="note-save-text">載入中…</span>
       </span>
+      <button type="button" id="note-export-pdf" class="note-btn note-export-btn" title="匯出這篇筆記：手機傳閱選 HTML 單檔（依螢幕寬度排版），需要紙本選 PDF 直式／橫式後再在瀏覽器列印畫面按「Save as PDF」存檔（不要使用系統列印對話框，沒印表機時會被卡住）">匯出</button>
       <a class="note-back" href="/" title="回到看盤介面">← 看盤</a>
     </div>
   </header>
@@ -124,9 +125,11 @@
   </main>
 
   <footer class="note-footer">
-    <span id="note-hint" class="note-hint">自動儲存 · Ctrl/Cmd+S 立即儲存 · 輸入 - 或 1. 即時渲染 · 游標移到語法上可看到原始 Markdown · 貼上圖片會壓縮後嵌入</span>
+    <span id="note-hint" class="note-hint">自動儲存 · Ctrl/Cmd+S 立即儲存 · 輸入 - 或 1. 即時渲染 · 游標移到語法上可看到原始 Markdown · 貼上圖片會壓縮後嵌入 · 右上「匯出」選 HTML（手機傳閱）或 PDF（列印）</span>
     <span id="note-stats" class="note-stats"></span>
   </footer>
+
+  <main id="note-print" class="note-print" aria-hidden="true"></main>
 
   <div id="note-chart-menu-backdrop" class="note-chart-menu-backdrop hidden"></div>
   <div id="note-chart-menu" class="note-chart-menu hidden" role="menu" aria-label="投資筆記選單">
@@ -138,9 +141,22 @@
     <button type="button" id="note-chart-menu-delete" class="note-chart-menu-item danger" role="menuitem">🗑 刪除投資筆記</button>
   </div>
 
+  <div id="note-export-menu-backdrop" class="note-chart-menu-backdrop hidden"></div>
+  <div id="note-export-menu" class="note-chart-menu hidden" role="menu" aria-label="匯出這篇筆記">
+    <div class="note-chart-menu-head">
+      <div class="note-chart-menu-title">匯出這篇筆記</div>
+      <div id="note-export-menu-sub" class="note-chart-menu-sub">手機閱讀選 HTML；需要紙本選 PDF</div>
+    </div>
+    <button type="button" id="note-export-html" class="note-chart-menu-item" role="menuitem">&lt;/&gt; HTML 單檔<span class="note-export-recommend">手機推薦</span></button>
+    <button type="button" id="note-export-portrait" class="note-chart-menu-item" role="menuitem">▯ 直式 PDF（A4）<span class="note-export-recommend hidden">建議</span></button>
+    <button type="button" id="note-export-landscape" class="note-chart-menu-item" role="menuitem">▭ 橫式 PDF（A4）<span class="note-export-recommend hidden">建議</span></button>
+  </div>
+
   <div id="note-toast" class="note-toast hidden"></div>
 
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="/static/note.js?v=20261224f"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+  <script type="module" src="/static/note.js?v=20261224i"></script>
 </body>
 </html>

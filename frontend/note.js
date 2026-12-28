@@ -5,7 +5,7 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261224f";
+  const VERSION = "20261224i";
   const CHART_PREF_KEY = "vpa-note-chart";
   const MODE_PREF_KEY = "vpa-note-mode";
   const MOBILE_QUERY = "(max-width: 900px)";
@@ -54,6 +54,14 @@
     chartMenuSub: document.getElementById("note-chart-menu-sub"),
     chartMenuEdit: document.getElementById("note-chart-menu-edit"),
     chartMenuDelete: document.getElementById("note-chart-menu-delete"),
+    exportPdf: document.getElementById("note-export-pdf"),
+    printRoot: document.getElementById("note-print"),
+    exportMenu: document.getElementById("note-export-menu"),
+    exportMenuBackdrop: document.getElementById("note-export-menu-backdrop"),
+    exportMenuSub: document.getElementById("note-export-menu-sub"),
+    exportPortrait: document.getElementById("note-export-portrait"),
+    exportLandscape: document.getElementById("note-export-landscape"),
+    exportHtml: document.getElementById("note-export-html"),
   };
 
   let editorApi = null;
@@ -78,6 +86,9 @@
   let chartResizeTimer = null;
   let noteSwitchSeq = 0;
   let noteMenuTarget = null;
+  let exportingPdf = false;
+  let printTitleRestoreTimer = null;
+  let pendingExportContent = "";
 
   let saveUrl = `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(
     date
@@ -435,6 +446,469 @@
       if (!ok || dirty || saving || conflict) return false;
     }
     return !dirty && !saving && !conflict;
+  }
+
+  // ---------------- 匯出：PDF 以列印版面存檔，HTML 產自包含單檔供手機傳閱 ----------------
+  // 瀏覽器原生列印的好處是中文字型、內嵌 WebP/圖片與分頁排版都由使用者裝置
+  // 處理，文字仍可搜尋選取；伺服器端產 PDF 反而要處理字型與 WebP 轉檔。
+  function renderMarkdownForPrint(markdown) {
+    const text = String(markdown || "");
+    if (window.marked && typeof window.marked.parse === "function") {
+      try {
+        const html = window.marked.parse(text, { gfm: true, breaks: true });
+        if (window.DOMPurify) {
+          return window.DOMPurify.sanitize(html, {
+            FORBID_TAGS: [
+              "style",
+              "iframe",
+              "form",
+              "button",
+              "textarea",
+              "select",
+              "object",
+              "embed",
+            ],
+            FORBID_ATTR: ["style"],
+          });
+        }
+        return html;
+      } catch (_) {
+        // fall through to plain text
+      }
+    }
+    // CDN 載入失敗時退回純文字，圖片改佔位字樣，避免印出整段 Base64。
+    const withoutImages = text.replace(
+      /!\[[^\]]*\]\(\s*(?:data:|https?:)[^)]*\)/g,
+      "🖼️（圖片）"
+    );
+    const div = document.createElement("div");
+    div.textContent = withoutImages;
+    return `<p>${div.innerHTML.replace(/\r?\n/g, "<br>")}</p>`;
+  }
+
+  // 列印標題只取名稱開頭的中文段：台股雙語名（如「加權指數 TSEC …」）
+  // 全名放在標題與建議檔名都太冗長，沒有中文開頭時保留全名。
+  function printShortName() {
+    const full = (
+      (data && data.name) ||
+      nameParam ||
+      el.name.textContent ||
+      ""
+    ).trim();
+    const cjkLead = full.match(
+      /^([\u2E80-\u9FFF\uAC00-\uD7A3\uF900-\uFAFF·・\-]+)/
+    );
+    return cjkLead ? cjkLead[1].trim() : full;
+  }
+
+  function buildPrintDocument(content, orientation = "portrait") {
+    const root = el.printRoot;
+    if (!root) return;
+    root.className =
+      orientation === "landscape" ? "note-print is-landscape" : "note-print";
+    root.textContent = "";
+    const displayName = printShortName();
+
+    const eyebrow = document.createElement("div");
+    eyebrow.className = "note-print-eyebrow";
+    eyebrow.textContent = "VPA-Observer · 投資筆記";
+
+    const title = document.createElement("h1");
+    title.className = "note-print-title";
+    title.textContent = displayName ? `${symbol} ${displayName}` : symbol;
+
+    const meta = document.createElement("div");
+    meta.className = "note-print-meta";
+    meta.textContent = formatDateLabel(date);
+
+    const rule = document.createElement("hr");
+    rule.className = "note-print-rule";
+
+    const body = document.createElement("div");
+    body.className = "note-print-body";
+    body.innerHTML = renderMarkdownForPrint(content);
+
+    const foot = document.createElement("div");
+    foot.className = "note-print-foot";
+    foot.textContent = `VPA-Observer 匯出 · ${symbol} · ${date}`;
+
+    root.append(eyebrow, title, meta, rule, body, foot);
+  }
+
+  function waitForPrintImages(root) {
+    const images = Array.from(root.querySelectorAll("img"));
+    return Promise.all(
+      images.map(async (img) => {
+        let load;
+        if (typeof img.decode === "function") {
+          load = img.decode();
+        } else if (!img.complete) {
+          load = new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+          });
+        } else {
+          return;
+        }
+        // 單張圖逾時或解碼失敗不阻擋匯出，避免一張壞圖卡住整篇。
+        await Promise.race([
+          load.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 8000)),
+        ]);
+      })
+    );
+  }
+
+  // Chrome 列印畫面沒有方向選項，方向由 CSS 的 @page 尺寸決定；系統列印
+  // 對話框雖有方向選項，但 macOS 未選印表機時 PDF 按鈕會被停用。故方向改
+  // 在頁面內先選，再以動態注入的 @page 規則交給瀏覽器列印（Save as PDF）。
+  const PRINT_PAGE_STYLE_ID = "note-print-page-style";
+
+  function applyPrintPageOrientation(orientation) {
+    let style = document.getElementById(PRINT_PAGE_STYLE_ID);
+    if (!style) {
+      style = document.createElement("style");
+      style.id = PRINT_PAGE_STYLE_ID;
+      document.head.append(style);
+    }
+    style.textContent =
+      orientation === "landscape"
+        ? "@page { size: A4 landscape; margin: 12mm 14mm; }"
+        : "@page { size: A4 portrait; margin: 18mm 16mm; }";
+  }
+
+  function clearPrintPageOrientation() {
+    const style = document.getElementById(PRINT_PAGE_STYLE_ID);
+    if (style) style.remove();
+  }
+
+  function setExportBusy(busy) {
+    if (!el.exportPdf) return;
+    el.exportPdf.disabled = busy;
+    el.exportPdf.textContent = busy ? "匯出中…" : "匯出";
+  }
+
+  // 依圖片寬高多數決建議方向：線圖截圖多為橫圖，無圖或直圖較多時用直式。
+  async function recommendPrintOrientation(content) {
+    const srcs = [];
+    const re = /!\[[^\]]*\]\(\s*([^)\s]+)\)/g;
+    let match;
+    while ((match = re.exec(content))) {
+      if (/^(?:data:|https?:)/i.test(match[1])) srcs.push(match[1]);
+    }
+    if (!srcs.length) return "portrait";
+    let landscape = 0;
+    let portrait = 0;
+    await Promise.all(
+      srcs.map(
+        (src) =>
+          new Promise((resolve) => {
+            const img = new Image();
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              resolve();
+            };
+            const timer = setTimeout(finish, 4000);
+            img.onload = () => {
+              clearTimeout(timer);
+              if ((img.naturalWidth || 0) > (img.naturalHeight || 0)) {
+                landscape += 1;
+              } else if ((img.naturalHeight || 0) > 0) {
+                portrait += 1;
+              }
+              finish();
+            };
+            img.onerror = () => {
+              clearTimeout(timer);
+              finish();
+            };
+            img.src = src;
+          })
+      )
+    );
+    return landscape > portrait ? "landscape" : "portrait";
+  }
+
+  function hideExportMenu() {
+    if (el.exportMenu) el.exportMenu.classList.add("hidden");
+    if (el.exportMenuBackdrop) {
+      el.exportMenuBackdrop.classList.add("hidden");
+    }
+    if (el.exportPdf && exportingPdf === false) {
+      el.exportPdf.disabled = false;
+    }
+  }
+
+  function openExportMenu(recommended) {
+    if (!el.exportMenu || !el.exportPdf) return;
+    const isLandscape = recommended === "landscape";
+    if (el.exportMenuSub) {
+      el.exportMenuSub.textContent = isLandscape
+        ? "手機閱讀選 HTML；需要紙本選橫式 PDF（線圖較大）"
+        : "手機閱讀選 HTML；需要紙本選直式 PDF";
+    }
+    const mark = (btn, on) => {
+      const badge = btn && btn.querySelector(".note-export-recommend");
+      if (badge) badge.classList.toggle("hidden", !on);
+    };
+    mark(el.exportPortrait, !isLandscape);
+    mark(el.exportLandscape, isLandscape);
+
+    el.exportMenu.classList.remove("hidden");
+    if (el.exportMenuBackdrop) {
+      el.exportMenuBackdrop.classList.remove("hidden");
+    }
+    const rect = el.exportPdf.getBoundingClientRect();
+    const width = el.exportMenu.offsetWidth;
+    const height = el.exportMenu.offsetHeight;
+    const gap = 6;
+    let left = rect.right - width;
+    let top = rect.bottom + gap;
+    if (top + height > window.innerHeight - 8) {
+      top = rect.top - height - gap;
+    }
+    left = Math.max(
+      8,
+      Math.min(window.innerWidth - width - 8, left)
+    );
+    top = Math.max(8, top);
+    el.exportMenu.style.left = `${Math.round(left)}px`;
+    el.exportMenu.style.top = `${Math.round(top)}px`;
+    const focusTarget = isLandscape
+      ? el.exportLandscape
+      : el.exportPortrait;
+    if (focusTarget) focusTarget.focus();
+  }
+
+  async function performPrint(orientation, content) {
+    exportingPdf = true;
+    setExportBusy(true);
+    clearTimeout(printTitleRestoreTimer);
+    let cleaned = false;
+    const cleanupPrint = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.title = `${symbol} 投資筆記 · ${date} · VPA-Observer`;
+      clearPrintPageOrientation();
+    };
+    window.addEventListener("afterprint", cleanupPrint, { once: true });
+    try {
+      buildPrintDocument(content, orientation);
+      await waitForPrintImages(el.printRoot);
+      applyPrintPageOrientation(orientation);
+      const displayName = printShortName();
+      // 瀏覽器以頁面標題建議 PDF 檔名，故匯出期間暫時改標題。
+      document.title = displayName
+        ? `${symbol} ${displayName} 投資筆記 ${date}`
+        : `${symbol} 投資筆記 ${date}`;
+      showToast(
+        "請在瀏覽器列印畫面選「Save as PDF」存檔，不要選系統列印對話框"
+      );
+      window.print();
+      // Safari 等瀏覽器在對話框開啟時就回到這裡；@page 樣式必須留到
+      // 對話框關閉後才移除，否則預覽方向會被改回直式。延遲清理兜底。
+      printTitleRestoreTimer = setTimeout(cleanupPrint, 120000);
+    } catch (err) {
+      cleanupPrint();
+      showToast(`匯出 PDF 失敗：${err.message}`);
+    } finally {
+      exportingPdf = false;
+      setExportBusy(false);
+    }
+  }
+
+  // HTML 單檔：圖片已是 data: 內嵌，整份檔自包含、不需伺服器與網路；
+  // 版面依螢幕寬度重新排版（手機滿寬、點圖可再 pinch 縮放），並跟隨系統深淺色。
+  const EXPORT_HTML_CSS = `
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: #f5f4f0; color: #1c1c1e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "PingFang SC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; font-size: 17px; line-height: 1.85; overflow-wrap: anywhere; }
+article { max-width: 760px; margin: 0 auto; padding: 28px 20px 48px; }
+.eyebrow { color: #8a8a8e; font-size: 12px; font-weight: 700; letter-spacing: 2px; }
+header { border-bottom: 2px solid #1c1c1e; padding-bottom: 16px; margin-bottom: 22px; }
+header h1 { margin: 6px 0 4px; font-size: 26px; line-height: 1.4; }
+.meta { color: #6b6b70; font-size: 14px; }
+.content h1, .content h2, .content h3, .content h4, .content h5, .content h6 { line-height: 1.45; margin: 26px 0 10px; }
+.content h1 { font-size: 22px; }
+.content h2 { font-size: 20px; }
+.content h3 { font-size: 18px; }
+.content h4, .content h5, .content h6 { font-size: 17px; }
+.content p { margin: 0 0 16px; }
+.content ul, .content ol { margin: 0 0 16px; padding-left: 24px; }
+.content li { margin-bottom: 6px; }
+.content blockquote { margin: 0 0 16px; padding: 2px 0 2px 14px; border-left: 3px solid #b9b9bd; color: #44484e; }
+.content img { display: block; max-width: 100%; height: auto; margin: 14px auto; border-radius: 10px; }
+.content a { color: #0b5fd7; }
+.content code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.92em; background: rgba(127, 127, 127, 0.14); padding: 1px 5px; border-radius: 5px; }
+.content pre { background: #ffffff; border: 1px solid #e2e1dc; border-radius: 10px; padding: 12px 14px; overflow-x: auto; font-size: 14px; line-height: 1.6; margin: 0 0 16px; }
+.content pre code { background: transparent; padding: 0; }
+.content table { display: block; overflow-x: auto; border-collapse: collapse; margin: 0 0 16px; font-size: 15px; }
+.content th, .content td { border: 1px solid #c9c9cd; padding: 7px 10px; text-align: left; white-space: nowrap; }
+.content th { background: rgba(127, 127, 127, 0.1); }
+.content hr { border: none; border-top: 1px solid #c9c9cd; margin: 28px 0; }
+footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; color: #8a8a8e; font-size: 13px; text-align: right; }
+@media (prefers-color-scheme: dark) {
+  body { background: #131518; color: #e9eaeb; }
+  header { border-bottom-color: #e9eaeb; }
+  .meta, .eyebrow, footer { color: #9a9fa8; }
+  footer { border-top-color: #2a2e35; }
+  .content blockquote { border-left-color: #454b54; color: #c3c8d0; }
+  .content pre { background: #1b1e22; border-color: #2a2e35; }
+  .content a { color: #7dd3fc; }
+  .content hr { border-top-color: #2a2e35; }
+}
+@media print {
+  body { background: #ffffff; color: #111111; }
+  article { max-width: none; padding: 0; }
+}
+`;
+
+  function escapeHtmlText(value) {
+    return String(value || "").replace(/[&<>"']/g, (ch) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])
+    );
+  }
+
+  function buildExportHtml(content) {
+    const displayName = printShortName();
+    const heading = displayName ? `${symbol} ${displayName}` : symbol;
+    const title = `${heading} 投資筆記 ${date}`;
+    const bodyHtml = renderMarkdownForPrint(content);
+    return (
+      `<!DOCTYPE html>\n<html lang="zh-Hant">\n<head>\n` +
+      `<meta charset="utf-8">\n` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1">\n` +
+      `<meta name="color-scheme" content="light dark">\n` +
+      `<title>${escapeHtmlText(title)}</title>\n` +
+      `<style>${EXPORT_HTML_CSS}</style>\n` +
+      `</head>\n<body>\n<article>\n<header>\n` +
+      `<div class="eyebrow">VPA-OBSERVER · 投資筆記</div>\n` +
+      `<h1>${escapeHtmlText(heading)}</h1>\n` +
+      `<div class="meta">${escapeHtmlText(formatDateLabel(date))}</div>\n` +
+      `</header>\n<div class="content">\n${bodyHtml}\n</div>\n` +
+      `<footer>VPA-Observer 匯出 · ${escapeHtmlText(symbol)} · ${escapeHtmlText(date)}</footer>\n` +
+      `</article>\n</body>\n</html>\n`
+    );
+  }
+
+  function downloadExportHtml(content) {
+    exportingPdf = true;
+    setExportBusy(true);
+    try {
+      const html = buildExportHtml(content);
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const displayName = printShortName();
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = displayName
+        ? `${symbol} ${displayName} 投資筆記 ${date}.html`
+        : `${symbol} 投資筆記 ${date}.html`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast("HTML 已下載，可傳給家人用手機瀏覽器開啟");
+    } catch (err) {
+      showToast(`匯出 HTML 失敗：${err.message}`);
+    } finally {
+      exportingPdf = false;
+      setExportBusy(false);
+    }
+  }
+
+  async function exportNoteAsPdf() {
+    if (exportingPdf) return;
+    if (!loaded) {
+      showToast("筆記載入中，請稍候再匯出");
+      return;
+    }
+    if (conflict) {
+      showToast("請先解決版本衝突，再匯出");
+      return;
+    }
+    if (!el.printRoot || !el.exportMenu) {
+      showToast("匯出元件未載入，請重新整理頁面");
+      return;
+    }
+    if (dirty || saving) {
+      const saved = await ensureCurrentNoteSaved();
+      if (!saved) {
+        showToast("目前內容尚未儲存，已取消匯出");
+        return;
+      }
+    }
+    const content = getContent();
+    if (!content.trim()) {
+      showToast("這篇筆記還沒有內容，無法匯出");
+      return;
+    }
+    setExportBusy(true);
+    let recommended = "portrait";
+    try {
+      recommended = await recommendPrintOrientation(content);
+    } catch (_) {
+      recommended = "portrait";
+    }
+    setExportBusy(false);
+    openExportMenu(recommended);
+    // 選單的兩個按鈕在 setupPdfExport 透過 pending 內容取回最新編輯內容。
+    pendingExportContent = content;
+  }
+
+  function setupPdfExport() {
+    if (!el.exportPdf) return;
+    el.exportPdf.addEventListener("click", () => {
+      if (!el.exportMenu || el.exportMenu.classList.contains("hidden")) {
+        exportNoteAsPdf();
+      } else {
+        hideExportMenu();
+      }
+    });
+    const resolveExportContent = () => {
+      const current = getContent();
+      return current.trim() ? current : pendingExportContent;
+    };
+    const choose = (orientation) => {
+      const content = resolveExportContent();
+      hideExportMenu();
+      if (!content.trim()) {
+        showToast("這篇筆記還沒有內容，無法匯出");
+        return;
+      }
+      performPrint(orientation, content);
+    };
+    if (el.exportHtml) {
+      el.exportHtml.addEventListener("click", () => {
+        const content = resolveExportContent();
+        hideExportMenu();
+        if (!content.trim()) {
+          showToast("這篇筆記還沒有內容，無法匯出");
+          return;
+        }
+        downloadExportHtml(content);
+      });
+    }
+    if (el.exportPortrait) {
+      el.exportPortrait.addEventListener("click", () =>
+        choose("portrait")
+      );
+    }
+    if (el.exportLandscape) {
+      el.exportLandscape.addEventListener("click", () =>
+        choose("landscape")
+      );
+    }
+    if (el.exportMenuBackdrop) {
+      el.exportMenuBackdrop.addEventListener("click", hideExportMenu);
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideExportMenu();
+    });
+    window.addEventListener("resize", hideExportMenu);
   }
 
   // In-place note switch used by the chart stars: save the open note, load
@@ -1222,6 +1696,7 @@
     setupChartControls();
     setupToolbar();
     setupNoteChartMenu();
+    setupPdfExport();
     initChart();
 
     setStatus("saving", "載入中…");

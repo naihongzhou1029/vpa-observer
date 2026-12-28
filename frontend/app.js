@@ -1053,12 +1053,20 @@
     return { paneTop, baseline, topLimit, plotH };
   }
 
+  // 價位帶標註字級與桌面圖例／POC 標籤同級（16px），窄螢幕收斂至 13px
+  function bandLabelFontPx() {
+    return chartContainer.clientWidth <= 768 || isShortLandscape()
+      ? 13
+      : 16;
+  }
+
   function drawBandLabelPill(ctx, text, cx, cy, placed, alignCenter = true) {
     ctx.save();
-    ctx.font = "600 12px -apple-system, sans-serif";
+    const fontPx = bandLabelFontPx();
+    ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
     const tw = ctx.measureText(text).width;
-    const w = tw + 12;
-    const h = 18;
+    const w = tw + 16;
+    const h = fontPx + 8;
     let x = alignCenter ? cx - w / 2 : cx;
     const maxX = Math.max(4, getVapStripMetrics(chartContainer.clientWidth).plotRight - w - 4);
     x = Math.max(4, Math.min(x, maxX));
@@ -1075,14 +1083,14 @@
     ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 5);
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
     else ctx.rect(x, y, w, h);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = "#e2e8f0";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, x + 6, y + h / 2 + 0.5);
+    ctx.fillText(text, x + 8, y + h / 2 + 0.5);
     ctx.restore();
     return true;
   }
@@ -1110,12 +1118,21 @@
       else ctx.rect(plotRight - 17, y - 2.5, 14, 5);
       ctx.fill();
     }
-    ctx.font = "600 12px -apple-system, sans-serif";
+    const fontPx = bandLabelFontPx();
+    ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
     ctx.fillStyle = "#7dd3fc";
     ctx.textAlign = "right";
     ctx.textBaseline = "alphabetic";
-    ctx.fillText(formatPrice(band.high), plotRight - 8, yTop < 16 ? yTop + 15 : yTop - 5);
-    ctx.fillText(formatPrice(band.low), plotRight - 8, yBot > plotH - 8 ? yBot - 5 : yBot + 15);
+    ctx.fillText(
+      formatPrice(band.high),
+      plotRight - 8,
+      yTop < fontPx + 4 ? yTop + fontPx + 2 : yTop - 6
+    );
+    ctx.fillText(
+      formatPrice(band.low),
+      plotRight - 8,
+      yBot > plotH - 10 ? yBot - 6 : yBot + fontPx + 2
+    );
     // 總量與買盤佔比直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）
     if (total != null && Number.isFinite(total)) {
       const buyPct =
@@ -1125,23 +1142,23 @@
       const label =
         buyPct == null ? `總量 ${formatMetricValue(total)}` : `總量 ${formatMetricValue(total)}（買 ${buyPct}%）`;
       const tw = ctx.measureText(label).width;
-      const w = tw + 12;
-      const h = 18;
+      const w = tw + 16;
+      const h = fontPx + 8;
       const x = Math.max(4, plotRight - w - 8);
-      let y = yBot + 20;
+      let y = yBot + fontPx + 8;
       if (y + h > paneTop - 2) y = Math.max(2, yBot - h - 4);
       ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
       ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 5);
+      if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
       else ctx.rect(x, y, w, h);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#e2e8f0";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(label, x + 6, y + h / 2 + 0.5);
+      ctx.fillText(label, x + 8, y + h / 2 + 0.5);
     }
     ctx.restore();
   }
@@ -1166,15 +1183,11 @@
     if (!(spacing > 0)) spacing = fallbackSpacing || 8;
     const bodyW = Math.max(1, spacing * 0.65);
     const y0 = volumeSeries.priceToCoordinate(0);
-    // 進帳段為估算值，高度上限為量柱本體的 95%，不畫滿整根（保留頂部低透明度底色提示這是估算）
-    const cappedSegTopY = (contrib, volume) => {
-      const ySeg = volumeSeries.priceToCoordinate(contrib);
-      if (ySeg == null) return null;
-      const yVol = volumeSeries.priceToCoordinate(volume);
-      if (yVol == null) return ySeg;
-      const maxSegH = (pane.baseline - yVol) * 0.95;
-      return pane.baseline - Math.min(Math.max(0, pane.baseline - ySeg), Math.max(0, maxSegH));
-    };
+    // 進帳段直接以估算高度畫到量柱本體的對應位置，不再設高度上限：
+    // 95% 上限原本是配合漲跌紅綠滿根染色（看起來像實測同向全量），改量能
+    // 等級色與同色亮暗兩階後，進帳比例由亮暗界線表達，畫滿整根即代表
+    // 估算進帳接近該日全量，強制缺一截反而像繪圖誤差
+    const segTopY = (contrib) => volumeSeries.priceToCoordinate(contrib);
 
     ctx.save();
     ctx.beginPath();
@@ -1188,7 +1201,7 @@
       if (x == null) continue;
       const yBarTop = volumeSeries.priceToCoordinate(e.volume);
       if (e.contrib > 0) {
-        const ySegTop = cappedSegTopY(e.contrib, e.volume);
+        const ySegTop = segTopY(e.contrib);
         if (ySegTop == null) continue;
         const grade = volumeGradeColors(visibleBars[i]);
         if (yBarTop != null && visibleBars[i]) {
@@ -1213,7 +1226,7 @@
         if (xL == null || xR == null) return;
         let yMin = Infinity;
         for (let i = runStart; i <= runEnd; i++) {
-          const yT = cappedSegTopY(ledger.entries[i].contrib, ledger.entries[i].volume);
+          const yT = segTopY(ledger.entries[i].contrib);
           if (yT != null && yT < yMin) yMin = yT;
         }
         if (!Number.isFinite(yMin)) return;
@@ -1236,8 +1249,11 @@
       const placed = [];
       if (ledger.maxPos !== -1 && xs[ledger.maxPos] != null) {
         const me = ledger.entries[ledger.maxPos];
-        const segTopY = cappedSegTopY(me.contrib, me.volume);
-        const barTopY = segTopY != null && Number.isFinite(segTopY) ? segTopY : pane.baseline;
+        const segTopYValue = segTopY(me.contrib);
+        const barTopY =
+          segTopYValue != null && Number.isFinite(segTopYValue)
+            ? segTopYValue
+            : pane.baseline;
         let flagRect = null;
         const shareText = `⛳️${Math.round(ledger.maxShare * 100)}%`;
         const isFlagHovered =
@@ -1245,7 +1261,19 @@
         const flagLabel = isFlagHovered
           ? `${shareText} · ${formatMetricValue(me.contrib)}`
           : shareText;
-        if (drawBandLabelPill(ctx, flagLabel, xs[me.pos], pane.paneTop + 13, placed)) {
+        // 旗標橫向錯位到量柱旁邊（預設靠右、靠右緣放不下改靠左），避免放大後的
+        // 藥丸居中壓住該量柱頂端；仍在量區頂端列，虛線改連柱頂到藥丸下緣最近角
+        const flagBarX = xs[me.pos];
+        ctx.save();
+        ctx.font = `600 ${bandLabelFontPx()}px -apple-system, sans-serif`;
+        const flagW = ctx.measureText(flagLabel).width + 16;
+        ctx.restore();
+        const flagOffset = flagW / 2 + bodyW / 2 + 10;
+        let flagCx = flagBarX + flagOffset;
+        if (flagCx + flagW / 2 > plotRight - 4) {
+          flagCx = flagBarX - flagOffset;
+        }
+        if (drawBandLabelPill(ctx, flagLabel, flagCx, pane.paneTop + 13, placed)) {
           flagRect = placed[placed.length - 1];
           bandFlagHover.rect = { ...flagRect };
           bandFlagHover.time = me.time;
@@ -1256,15 +1284,18 @@
         }
         if (flagRect) {
           const yEnd = flagRect.y + flagRect.h;
-          const yStart = Math.max(barTopY, yEnd + 2);
-          if (yStart > yEnd + 4) {
+          const anchorX = Math.max(
+            flagRect.x,
+            Math.min(flagBarX, flagRect.x + flagRect.w)
+          );
+          if (Math.hypot(anchorX - flagBarX, barTopY - yEnd) > 6) {
             ctx.save();
             ctx.strokeStyle = "rgba(248, 250, 252, 0.9)";
             ctx.lineWidth = 1.2;
             ctx.setLineDash([4, 3]);
             ctx.beginPath();
-            ctx.moveTo(xs[me.pos], yStart);
-            ctx.lineTo(xs[me.pos], yEnd);
+            ctx.moveTo(flagBarX, barTopY);
+            ctx.lineTo(anchorX, yEnd);
             ctx.stroke();
             ctx.restore();
           }
