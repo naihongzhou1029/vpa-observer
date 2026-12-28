@@ -112,10 +112,29 @@ def init_db() -> None:
                 low REAL NOT NULL,
                 close REAL NOT NULL,
                 volume REAL NOT NULL,
+                amount REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY (symbol, interval, ts)
             );
             """
         )
+        ohlcv_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(ohlcv)").fetchall()
+        }
+        if "amount" not in ohlcv_cols:
+            conn.execute(
+                "ALTER TABLE ohlcv ADD COLUMN amount REAL NOT NULL DEFAULT 0;"
+            )
+            # One-time backfill of estimated turnover (volume x close) for
+            # pre-amount rows. ^TWII is excluded: its official TWSE market
+            # amount is repaired separately by the fetcher, and volume x
+            # index points is meaningless.
+            conn.execute(
+                """
+                UPDATE ohlcv SET amount = volume * close
+                WHERE amount = 0 AND volume > 0 AND substr(symbol, 1, 1) <> '^'
+                """
+            )
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_ohlcv_lookup
@@ -331,20 +350,22 @@ def upsert_bars(symbol: str, interval: str, bars: list[dict[str, Any]]) -> int:
             float(b["low"]),
             float(b["close"]),
             float(b["volume"]),
+            float(b.get("amount") or 0.0),
         )
         for b in bars
     ]
     with get_conn() as conn:
         conn.executemany(
             """
-            INSERT INTO ohlcv (symbol, interval, ts, open, high, low, close, volume)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO ohlcv (symbol, interval, ts, open, high, low, close, volume, amount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(symbol, interval, ts) DO UPDATE SET
                 open = excluded.open,
                 high = excluded.high,
                 low = excluded.low,
                 close = excluded.close,
-                volume = excluded.volume
+                volume = excluded.volume,
+                amount = CASE WHEN excluded.amount > 0 THEN excluded.amount ELSE ohlcv.amount END
             """,
             records,
         )
@@ -356,9 +377,9 @@ def get_bars(symbol: str, interval: str, limit: int = 2000) -> list[dict[str, An
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT ts, open, high, low, close, volume
+            SELECT ts, open, high, low, close, volume, amount
             FROM (
-                SELECT ts, open, high, low, close, volume
+                SELECT ts, open, high, low, close, volume, amount
                 FROM ohlcv
                 WHERE symbol = ? AND interval = ?
                 ORDER BY ts DESC
@@ -378,9 +399,9 @@ def get_bars_before(
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT ts, open, high, low, close, volume
+            SELECT ts, open, high, low, close, volume, amount
             FROM (
-                SELECT ts, open, high, low, close, volume
+                SELECT ts, open, high, low, close, volume, amount
                 FROM ohlcv
                 WHERE symbol = ? AND interval = ? AND ts < ?
                 ORDER BY ts DESC
@@ -400,7 +421,7 @@ def get_bars_between(
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT ts, open, high, low, close, volume
+            SELECT ts, open, high, low, close, volume, amount
             FROM ohlcv
             WHERE symbol = ? AND interval = ? AND ts >= ? AND ts <= ?
             ORDER BY ts ASC

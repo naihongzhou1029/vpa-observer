@@ -300,6 +300,11 @@ button, input, select {
   font-variant-numeric: tabular-nums;
 }
 
+.select-compact:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .btn-ghost {
   background: transparent;
 }

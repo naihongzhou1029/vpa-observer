@@ -47,7 +47,14 @@ _SEARCH_CACHE_TTL = 300.0
 _TWSE_COUNT_CACHE: dict[str, float] = {}
 _TWSE_COUNT_CACHE_TS: float = 0.0
 _TWSE_COUNT_CACHE_TTL = 600
+_TWSE_AMOUNT_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+_TWSE_AMOUNT_CACHE_TTL = 3600
+_TWSE_HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://www.twse.com.tw/zh/trading/historical/fmtqik.html",
+}
 _TWII_REPAIR_TRIED: set[tuple[str, str]] = set()
+_TWII_AMOUNT_REPAIR_TRIED: set[tuple[str, str]] = set()
 
 
 def has_cjk(text: str) -> bool:
@@ -145,6 +152,10 @@ def _df_to_bars(df: pd.DataFrame) -> list[dict[str, Any]]:
                 "low": l,
                 "close": c,
                 "volume": max(0.0, v),
+                # Yahoo chart API has no turnover field; estimate as
+                # volume x close. ^TWII amounts are overwritten with the
+                # official TWSE market total before storing.
+                "amount": max(0.0, v) * c if v > 0 else 0.0,
             }
         )
     return bars
@@ -184,6 +195,8 @@ def _fetch_finmind_daily(symbol: str, days: int = 1825) -> list[dict[str, Any]]:
             v = float(row["Trading_Volume"])
             if o <= 0 or h <= 0 or l <= 0 or c <= 0:
                 continue
+            money = row.get("Trading_money")
+            amount = float(money) if money not in (None, "") else max(0.0, v) * c
             bars.append(
                 {
                     "ts": int(dt.timestamp()),
@@ -192,6 +205,7 @@ def _fetch_finmind_daily(symbol: str, days: int = 1825) -> list[dict[str, Any]]:
                     "low": l,
                     "close": c,
                     "volume": max(0.0, v),
+                    "amount": max(0.0, amount),
                 }
             )
         return bars
@@ -240,6 +254,209 @@ def _fetch_twse_daily_counts() -> dict[str, float]:
         _TWSE_COUNT_CACHE = twse_counts
         _TWSE_COUNT_CACHE_TS = now
     return twse_counts
+
+
+def _fetch_twse_month_amounts(month: str) -> dict[str, float]:
+    """Return {'YYYY-MM-DD': total market turnover (NT$)} for one YYYYMM month.
+
+    Source is TWSE FMTQIK (row[2] is the all-securities traded value). One
+    request covers a whole month, unlike the per-day category breakdowns.
+    """
+    now = time.time()
+    cached = _TWSE_AMOUNT_CACHE.get(month)
+    if cached and (now - cached[0]) < _TWSE_AMOUNT_CACHE_TTL:
+        return cached[1]
+
+    amounts: dict[str, float] = {}
+    try:
+        resp = httpx.get(
+            "https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK",
+            params={"date": f"{month}01", "response": "json"},
+            headers=_TWSE_HEADERS,
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        rows = resp.json().get("data") or []
+    except Exception as exc:
+        logger.warning("TWSE FMTQIK amount fetch failed (%s): %s", month, exc)
+        return {}
+
+    for row in rows:
+        if len(row) < 3:
+            continue
+        parts = str(row[0]).strip().split("/")
+        if len(parts) != 3:
+            continue
+        try:
+            ad_year = int(parts[0]) + 1911
+            date_key = f"{ad_year:04d}-{int(parts[1]):02d}-{int(parts[2]):02d}"
+            amount = float(str(row[2]).replace(",", "").strip())
+            if amount > 0:
+                amounts[date_key] = amount
+        except ValueError:
+            continue
+
+    if amounts:
+        _TWSE_AMOUNT_CACHE[month] = (now, amounts)
+    return amounts
+
+
+def _fetch_twse_daily_amounts(months: set[str]) -> dict[str, float]:
+    """Merge TWSE monthly total turnover for every YYYYMM in ``months``."""
+    merged: dict[str, float] = {}
+    for month in sorted(months):
+        merged.update(_fetch_twse_month_amounts(month))
+    return merged
+
+
+def _twii_bar_months(bars: list[dict[str, Any]]) -> set[str]:
+    return {
+        datetime.fromtimestamp(b["ts"], tz=TAIPEI_TZ).strftime("%Y%m") for b in bars
+    }
+
+
+def _patch_twii_daily_amount(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Overwrite ^TWII daily amount with the official TWSE market turnover.
+
+    Yahoo's volume x index-points estimate is meaningless for an index, so
+    dates without an official total get amount 0 (frontend then falls back
+    to the volume metric instead of mixing scales).
+    """
+    if not bars:
+        return bars
+    amounts = _fetch_twse_daily_amounts(_twii_bar_months(bars))
+    for bar in bars:
+        date_key = datetime.fromtimestamp(bar["ts"], tz=TAIPEI_TZ).strftime("%Y-%m-%d")
+        bar["amount"] = float(amounts.get(date_key, 0.0))
+    return bars
+
+
+def _twii_daily_amount_totals(
+    months: set[str] | None = None,
+) -> dict[str, float]:
+    """Return {'YYYY-MM-DD': turnover} for ^TWII from stored bars plus TWSE."""
+    totals: dict[str, float] = {}
+    for bar in db.get_bars(TWII_SYMBOL, "1d", limit=3000):
+        amount = float(bar.get("amount") or 0.0)
+        if amount > 0:
+            date_key = datetime.fromtimestamp(bar["ts"], tz=TAIPEI_TZ).strftime(
+                "%Y-%m-%d"
+            )
+            totals[date_key] = amount
+    if months:
+        for date_key, amount in _fetch_twse_daily_amounts(months).items():
+            totals.setdefault(date_key, amount)
+    return totals
+
+
+def _twii_amount_per_volume_ratio() -> float | None:
+    """Mean NT$ per stored volume unit over the last 5 stored daily bars."""
+    ratios: list[float] = []
+    for bar in db.get_bars(TWII_SYMBOL, "1d", limit=20):
+        volume = float(bar.get("volume") or 0.0)
+        amount = float(bar.get("amount") or 0.0)
+        if volume > 0 and amount > 0:
+            ratios.append(amount / volume)
+        if len(ratios) >= 5:
+            break
+    if not ratios:
+        return None
+    return sum(ratios) / len(ratios)
+
+
+def _apply_twii_intraday_amount(
+    bars: list[dict[str, Any]],
+    daily_amounts: dict[str, float],
+) -> bool:
+    """Fill zero ^TWII intraday amounts from official daily totals.
+
+    A day with a known total allocates it in proportion to bar volumes
+    (already proxy-shaped by the volume patch); a day without one (today,
+    before TWSE publishes) reuses the most recent stored NT$-per-volume
+    ratio. Returns True if any bar changed.
+    """
+    if not bars:
+        return False
+
+    day_bars: dict[str, list[dict[str, Any]]] = {}
+    for bar in bars:
+        date_key = datetime.fromtimestamp(bar["ts"], tz=TAIPEI_TZ).strftime("%Y-%m-%d")
+        day_bars.setdefault(date_key, []).append(bar)
+
+    ratio_by_day: dict[str, float] = {}
+    for date_key, group in day_bars.items():
+        total = daily_amounts.get(date_key, 0.0)
+        volume_sum = sum(float(b.get("volume") or 0.0) for b in group)
+        if total > 0 and volume_sum > 0:
+            ratio_by_day[date_key] = total / volume_sum
+    fallback_ratio = _twii_amount_per_volume_ratio()
+
+    changed = False
+    for date_key, group in day_bars.items():
+        if all(float(b.get("amount") or 0.0) > 0 for b in group):
+            continue
+        total = daily_amounts.get(date_key, 0.0)
+        volume_sum = sum(float(b.get("volume") or 0.0) for b in group)
+        if total > 0:
+            for bar in group:
+                if float(bar.get("amount") or 0.0) > 0:
+                    continue
+                volume = float(bar.get("volume") or 0.0)
+                if volume_sum > 0 and volume > 0:
+                    bar["amount"] = total * volume / volume_sum
+                else:
+                    bar["amount"] = total / len(group)
+                changed = True
+            continue
+
+        ratio = ratio_by_day.get(date_key)
+        if ratio is None:
+            earlier = [d for d in sorted(ratio_by_day) if d < date_key]
+            if earlier:
+                ratio = ratio_by_day[earlier[-1]]
+            elif ratio_by_day:
+                ratio = ratio_by_day[sorted(ratio_by_day)[0]]
+            else:
+                ratio = fallback_ratio
+        if ratio is None or ratio <= 0:
+            continue
+        for bar in group:
+            if float(bar.get("amount") or 0.0) > 0:
+                continue
+            bar["amount"] = float(bar.get("volume") or 0.0) * ratio
+            if bar["amount"] > 0:
+                changed = True
+    return changed
+
+
+def _repair_twii_daily_amount() -> bool:
+    """Backfill zero ^TWII daily amounts already stored in SQLite from TWSE.
+
+    Returns True when the database was updated. Attempted at most once per
+    process (same guard as the intraday volume repair).
+    """
+    key = (TWII_SYMBOL, "1d-amount")
+    if key in _TWII_AMOUNT_REPAIR_TRIED:
+        return False
+    stored = db.get_bars(TWII_SYMBOL, "1d", limit=3000)
+    if not stored or all(float(b.get("amount") or 0.0) > 0 for b in stored):
+        return False
+    _TWII_AMOUNT_REPAIR_TRIED.add(key)
+
+    amounts = _fetch_twse_daily_amounts(_twii_bar_months(stored))
+    changed = False
+    for bar in stored:
+        if float(bar.get("amount") or 0.0) > 0:
+            continue
+        date_key = datetime.fromtimestamp(bar["ts"], tz=TAIPEI_TZ).strftime("%Y-%m-%d")
+        official = amounts.get(date_key, 0.0)
+        if official > 0:
+            bar["amount"] = float(official)
+            changed = True
+    if not changed:
+        return False
+    db.upsert_bars(TWII_SYMBOL, "1d", stored)
+    return True
 
 
 def _patch_twii_daily_volume(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -387,20 +604,26 @@ def _patch_twii_intraday_volume(
     Yahoo Finance reports zero volume for ^TWII on every intraday timeframe, so each bar
     takes the proxy ETF's volume for the same timestamp, rescaled so a finished trading
     day's bars sum to the ^TWII daily total (TWSE transaction count) already in use.
+    Amounts are then allocated from the official TWSE daily turnover in the
+    same proportions.
     """
-    if not bars or not any(b["volume"] <= 0 for b in bars):
+    if not bars:
         return bars
 
-    ts_vol = _fetch_proxy_volume_map(proxy_symbol, period, interval)
-    if not ts_vol:
-        return bars
+    if any(b["volume"] <= 0 for b in bars):
+        ts_vol = _fetch_proxy_volume_map(proxy_symbol, period, interval)
+        if ts_vol:
+            _apply_twii_intraday_volume(bars, ts_vol, _twii_daily_volume_totals())
 
-    _apply_twii_intraday_volume(bars, ts_vol, _twii_daily_volume_totals())
+    if any(float(b.get("amount") or 0.0) <= 0 for b in bars):
+        _apply_twii_intraday_amount(
+            bars, _twii_daily_amount_totals(_twii_bar_months(bars))
+        )
     return bars
 
 
 def _repair_twii_intraday_volume(symbol: str, interval: str) -> bool:
-    """Backfill zero-volume ^TWII intraday bars already stored in SQLite.
+    """Backfill zero-volume / zero-amount ^TWII intraday bars already stored in SQLite.
 
     Bars older than Yahoo's intraday window cannot be re-fetched, so stored zeros are
     filled from the daily total (proxy shape when still available, otherwise even split).
@@ -414,17 +637,31 @@ def _repair_twii_intraday_volume(symbol: str, interval: str) -> bool:
         return False
 
     stored = db.get_bars(symbol, interval, limit=8000)
-    if not stored or not any(b["volume"] <= 0 for b in stored):
+    needs_volume = any(b["volume"] <= 0 for b in stored) if stored else False
+    needs_amount = (
+        any(float(b.get("amount") or 0.0) <= 0 for b in stored) if stored else False
+    )
+    if not stored or not (needs_volume or needs_amount):
         return False
 
     _TWII_REPAIR_TRIED.add(key)
 
-    ts_vol = _fetch_proxy_volume_map(
-        TWII_INTRADAY_PROXY, PERIOD_CONFIG[interval]["full"], interval
-    )
-    if not _apply_twii_intraday_volume(
-        stored, ts_vol, _twii_daily_volume_totals(), allow_flat=True
-    ):
+    changed = False
+    if needs_volume:
+        ts_vol = _fetch_proxy_volume_map(
+            TWII_INTRADAY_PROXY, PERIOD_CONFIG[interval]["full"], interval
+        )
+        changed = _apply_twii_intraday_volume(
+            stored, ts_vol, _twii_daily_volume_totals(), allow_flat=True
+        )
+    if needs_amount:
+        changed = (
+            _apply_twii_intraday_amount(
+                stored, _twii_daily_amount_totals(_twii_bar_months(stored))
+            )
+            or changed
+        )
+    if not changed:
         return False
 
     db.upsert_bars(symbol, interval, stored)
@@ -476,6 +713,8 @@ def _patch_index_proxy_volume(
                 date_key = datetime.fromtimestamp(bar["ts"], tz=tz_ny).strftime("%Y-%m-%d")
                 if date_key in date_vol:
                     bar["volume"] = date_vol[date_key]
+            if bar["volume"] > 0:
+                bar["amount"] = bar["volume"] * float(bar["close"])
     return bars
 
 
@@ -822,6 +1061,7 @@ def fetch_and_store(
 
         if bars and symbol == TWII_SYMBOL and interval == "1d":
             bars = _patch_twii_daily_volume(bars)
+            bars = _patch_twii_daily_amount(bars)
 
         if bars and symbol == TWII_SYMBOL and interval in TWII_INTRADAY_INTERVALS:
             bars = _patch_twii_intraday_volume(
@@ -862,6 +1102,8 @@ def _resample_daily_bars(
         return []
 
     df = pd.DataFrame(daily_bars)
+    if "amount" not in df.columns:
+        df["amount"] = 0.0
     tz_name = "Asia/Taipei" if market == "TW" else "America/New_York"
     dt_index = pd.to_datetime(df["ts"], unit="s", utc=True).dt.tz_convert(tz_name)
     df.index = dt_index
@@ -876,6 +1118,7 @@ def _resample_daily_bars(
                 "low": "min",
                 "close": "last",
                 "volume": "sum",
+                "amount": "sum",
             }
         )
         .dropna(subset=["open", "high", "low", "close"])
@@ -892,6 +1135,7 @@ def _resample_daily_bars(
                 "low": float(row["low"]),
                 "close": float(row["close"]),
                 "volume": float(row["volume"]),
+                "amount": float(row["amount"]),
             }
         )
     return result
@@ -923,6 +1167,8 @@ def get_bars_for_chart(
         if not daily_bars or needs_proxy_upgrade:
             fetch_and_store(symbol, intervals=["1d"], full=True)
             daily_bars = db.get_bars(symbol, "1d", limit=3000)
+        if symbol == TWII_SYMBOL and _repair_twii_daily_amount():
+            daily_bars = db.get_bars(symbol, "1d", limit=3000)
         resampled = _resample_daily_bars(daily_bars, interval, market)
         if before_ts is not None:
             resampled = [b for b in resampled if int(b["ts"]) < before_ts]
@@ -931,6 +1177,8 @@ def get_bars_for_chart(
     if before_ts is not None:
         bars = db.get_bars_before(symbol, interval, before_ts, limit=limit)
         if _repair_twii_intraday_volume(symbol, interval):
+            bars = db.get_bars_before(symbol, interval, before_ts, limit=limit)
+        if symbol == TWII_SYMBOL and interval == "1d" and _repair_twii_daily_amount():
             bars = db.get_bars_before(symbol, interval, before_ts, limit=limit)
         return bars
 
@@ -944,5 +1192,7 @@ def get_bars_for_chart(
         fetch_and_store(symbol, intervals=[interval], full=True)
         bars = db.get_bars(symbol, interval, limit=limit)
     if _repair_twii_intraday_volume(symbol, interval):
+        bars = db.get_bars(symbol, interval, limit=limit)
+    if symbol == TWII_SYMBOL and interval == "1d" and _repair_twii_daily_amount():
         bars = db.get_bars(symbol, interval, limit=limit)
     return bars

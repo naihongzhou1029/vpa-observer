@@ -115,6 +115,26 @@ def _attach_note_name(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _resolve_volume_metric(
+    symbol: str, metric: str | None, bars: list[dict[str, Any]]
+) -> str:
+    """Pick the effective volume metric for a chart response.
+
+    An explicit valid request wins, except ``amount`` with no stored
+    turnover anywhere falls back to ``volume`` rather than mixing scales.
+    Without a request, ^TWII defaults to amount (official TWSE turnover)
+    when available; every other symbol defaults to share volume.
+    """
+    has_amount = any(float(b.get("amount") or 0.0) > 0 for b in bars)
+    if metric == "amount":
+        return "amount" if has_amount else "volume"
+    if metric == "volume":
+        return "volume"
+    if symbol == fetcher.TWII_SYMBOL and has_amount:
+        return "amount"
+    return "volume"
+
+
 @app.get("/api/watchlist")
 def api_get_watchlist() -> dict[str, Any]:
     """Return all saved watchlist items with latest daily snapshot."""
@@ -253,12 +273,20 @@ def api_get_bars(
         None,
         description="End-exclusive epoch-second bound; when set, page older bars before it",
     ),
+    metric: str | None = Query(
+        None,
+        description="Volume metric for grades/ratios: 'volume' or 'amount' (default: amount for ^TWII when available, else volume)",
+    ),
 ) -> dict[str, Any]:
     """Return OHLCV bars, volume grades, and VPA markers for chart rendering."""
     if interval not in fetcher.SUPPORTED_INTERVALS:
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported interval '{interval}'. Allowed: {fetcher.SUPPORTED_INTERVALS}",
+        )
+    if metric is not None and metric not in ("volume", "amount"):
+        raise HTTPException(
+            status_code=400, detail=f"Unsupported metric '{metric}'. Use 'volume' or 'amount'."
         )
 
     try:
@@ -273,7 +301,8 @@ def api_get_bars(
         fetched = fetcher.get_bars_for_chart(
             canonical, interval, limit=limit + warmup, before_ts=before
         )
-        analysis = vpa.analyze_vpa(fetched)
+        effective_metric = _resolve_volume_metric(canonical, metric, fetched)
+        analysis = vpa.analyze_vpa(fetched, metric=effective_metric)
         analysis["bars"] = analysis["bars"][-limit:]
         if analysis["bars"]:
             cutoff = analysis["bars"][0]["time"]
@@ -284,7 +313,8 @@ def api_get_bars(
             analysis["markers"] = []
     else:
         bars = fetcher.get_bars_for_chart(canonical, interval, limit=limit)
-        analysis = vpa.analyze_vpa(bars)
+        effective_metric = _resolve_volume_metric(canonical, metric, bars)
+        analysis = vpa.analyze_vpa(bars, metric=effective_metric)
     watchlist_item = db.get_watchlist_item(canonical)
 
     try:
@@ -311,6 +341,10 @@ def api_get_bars(
         "name": display_name or canonical,
         "last_synced_at": watchlist_item["last_synced_at"] if watchlist_item else None,
         "interval": interval,
+        "volume_metric": effective_metric,
+        "amount_available": any(
+            float(b.get("amount") or 0.0) > 0 for b in analysis["bars"]
+        ),
         "bars": analysis["bars"],
         "vpa_markers": analysis["markers"],
         "summary": analysis["summary"],
@@ -324,6 +358,9 @@ def api_get_bar_vap(
     interval: str = Query("1d", description="Timeframe: 5m, 15m, 60m, 1d, 1w, 1mo"),
     time: int = Query(..., description="Clicked bar timestamp in epoch seconds"),
     bins: int = Query(40, ge=8, le=120, description="Number of price bins"),
+    metric: str | None = Query(
+        None, description="Volume metric: 'volume' or 'amount' (default follows /api/bars)"
+    ),
 ) -> dict[str, Any]:
     """Return the per-bar volume-at-price profile for a clicked K bar."""
     if interval not in fetcher.SUPPORTED_INTERVALS:
@@ -331,11 +368,20 @@ def api_get_bar_vap(
             status_code=400,
             detail=f"Unsupported interval '{interval}'. Allowed: {fetcher.SUPPORTED_INTERVALS}",
         )
+    if metric is not None and metric not in ("volume", "amount"):
+        raise HTTPException(
+            status_code=400, detail=f"Unsupported metric '{metric}'. Use 'volume' or 'amount'."
+        )
     try:
         canonical, market = fetcher.normalize_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    payload = vap.compute_bar_vap(canonical, market, interval, time, num_bins=bins)
+    effective_metric = metric or (
+        "amount" if canonical == fetcher.TWII_SYMBOL else "volume"
+    )
+    payload = vap.compute_bar_vap(
+        canonical, market, interval, time, num_bins=bins, metric=effective_metric
+    )
     if not payload:
         raise HTTPException(
             status_code=404, detail="此 K 棒沒有可用的分價量資料"

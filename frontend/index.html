@@ -10,7 +10,7 @@
   <title>VPA-Observer · 台美股量價看盤</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=20261224q" />
+  <link rel="stylesheet" href="/static/style.css?v=20261224t" />
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -69,6 +69,10 @@
         <input type="checkbox" id="chk-vap" checked />
         <span>VAP</span>
       </label>
+      <select id="volume-metric" class="select-compact" title="量的單位：個股預設股數、大盤 ^TWII 預設成交金額（元）；切換後量柱、均量、量比與分價量改用該單位計算">
+        <option value="volume">量（股）</option>
+        <option value="amount">金額（元）</option>
+      </select>
       <select id="vap-bins" class="select-compact" title="分價量表價位分桶數">
         <option value="24">24 格</option>
         <option value="40" selected>40 格</option>
@@ -162,6 +166,6 @@
   <div id="toast" class="toast hidden"></div>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
-  <script src="/static/app.js?v=20261224q"></script>
+  <script src="/static/app.js?v=20261224t"></script>
 </body>
 </html>

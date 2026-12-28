@@ -30,12 +30,13 @@ def build_volume_profile(
     low_price: float,
     high_price: float,
     num_bins: int,
+    metric_key: str = "volume",
 ) -> dict[str, Any] | None:
     """Build a volume profile between low_price and high_price from source bars.
 
-    Each source bar's volume is spread across the price bins it touches with a
-    triangular weight peaking at its typical price, mirroring the frontend's
-    visible-range VAP model.
+    Each source bar's metric value (volume or amount) is spread across the
+    price bins it touches with a triangular weight peaking at its typical
+    price, mirroring the frontend's visible-range VAP model.
     """
     if not bars or num_bins < 2:
         return None
@@ -59,7 +60,7 @@ def build_volume_profile(
     ]
 
     for bar in bars:
-        volume = float(bar.get("volume") or 0.0)
+        volume = float(bar.get(metric_key) or 0.0)
         if volume <= 0:
             continue
         bar_low = float(bar["low"])
@@ -137,8 +138,10 @@ def _market_day_bounds(ts: int, market: str) -> tuple[int, int]:
     return int(start.timestamp()), int(end.timestamp())
 
 
-def _positive_volume(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [b for b in bars if float(b.get("volume") or 0.0) > 0]
+def _positive_volume(
+    bars: list[dict[str, Any]], metric_key: str = "volume"
+) -> list[dict[str, Any]]:
+    return [b for b in bars if float(b.get(metric_key) or 0.0) > 0]
 
 
 def _period_constituents(
@@ -169,6 +172,7 @@ def _period_constituents(
                     "low": float(row["low"]),
                     "close": float(row["close"]),
                     "volume": float(row["volume"]),
+                    "amount": float(row.get("amount") or 0.0),
                 }
                 for _, row in group.iterrows()
             ),
@@ -183,13 +187,14 @@ def _period_constituents(
             "low": min(r["low"] for r in records),
             "close": records[-1]["close"],
             "volume": sum(r["volume"] for r in records),
+            "amount": sum(r["amount"] for r in records),
         }
         return parent, records
     return None, []
 
 
 def _candidate_sources(
-    symbol: str, market: str, interval: str, bar_time: int
+    symbol: str, market: str, interval: str, bar_time: int, metric_key: str = "volume"
 ) -> Iterator[tuple[dict[str, Any], list[dict[str, Any]], str]]:
     """Yield (parent bar, source bars, source label) candidates in priority order."""
     if interval == "1d":
@@ -200,7 +205,8 @@ def _candidate_sources(
         start_ts, end_ts = _market_day_bounds(bar_time, market)
         for src_interval in ("5m", "15m", "60m"):
             src_bars = _positive_volume(
-                db.get_bars_between(symbol, src_interval, start_ts, end_ts - 1)
+                db.get_bars_between(symbol, src_interval, start_ts, end_ts - 1),
+                metric_key,
             )
             if src_bars:
                 yield parent, src_bars, src_interval
@@ -210,7 +216,7 @@ def _candidate_sources(
     if interval in ("1w", "1mo"):
         parent, constituents = _period_constituents(symbol, market, interval, bar_time)
         if parent:
-            yield parent, _positive_volume(constituents), "1d"
+            yield parent, _positive_volume(constituents, metric_key), "1d"
         return
 
     if interval in INTRADAY_SECONDS:
@@ -225,7 +231,8 @@ def _candidate_sources(
                     "5m",
                     bar_time,
                     bar_time + INTRADAY_SECONDS[interval] - 1,
-                )
+                ),
+                metric_key,
             )
             if finer:
                 yield parent, finer, "5m"
@@ -233,35 +240,55 @@ def _candidate_sources(
 
 
 def compute_bar_vap(
-    symbol: str, market: str, interval: str, bar_time: int, num_bins: int = 40
+    symbol: str,
+    market: str,
+    interval: str,
+    bar_time: int,
+    num_bins: int = 40,
+    metric: str = "volume",
 ) -> dict[str, Any] | None:
-    """Return the VAP profile payload for one clicked bar, or None when unavailable."""
-    for parent, source_bars, source_label in _candidate_sources(
-        symbol, market, interval, bar_time
-    ):
-        if source_label != "ohlc" and source_bars:
-            # Source intervals can miss block trades or after-hours volume; rescale
-            # the shape so the highlighted profile totals the clicked bar's volume.
-            source_total = sum(float(b.get("volume") or 0.0) for b in source_bars)
-            parent_volume = float(parent.get("volume") or 0.0)
-            if source_total > 0 and parent_volume > 0:
-                scale = parent_volume / source_total
-                if abs(scale - 1.0) > 1e-6:
-                    source_bars = [
-                        {**b, "volume": float(b["volume"]) * scale}
-                        for b in source_bars
-                    ]
-        profile = build_volume_profile(
-            source_bars,
-            float(parent["low"]),
-            float(parent["high"]),
-            num_bins,
-        )
-        if profile:
-            return {
-                **profile,
-                "time": int(bar_time),
-                "interval": interval,
-                "source": source_label,
-            }
+    """Return the VAP profile payload for one clicked bar, or None when unavailable.
+
+    ``metric`` is ``"amount"`` or ``"volume"``; an amount profile whose
+    parent bar has no stored turnover falls back to volume so a click on a
+    sparse bar still returns a profile (the payload's ``metric`` says which).
+    """
+    attempts = ["amount", "volume"] if metric == "amount" else ["volume"]
+    for metric_key in attempts:
+        for parent, source_bars, source_label in _candidate_sources(
+            symbol, market, interval, bar_time, metric_key
+        ):
+            if source_label != "ohlc" and source_bars:
+                # Source intervals can miss block trades or after-hours
+                # volume; rescale the shape so the highlighted profile
+                # totals the clicked bar's metric value.
+                source_total = sum(
+                    float(b.get(metric_key) or 0.0) for b in source_bars
+                )
+                parent_value = float(parent.get(metric_key) or 0.0)
+                if source_total > 0 and parent_value > 0:
+                    scale = parent_value / source_total
+                    if abs(scale - 1.0) > 1e-6:
+                        source_bars = [
+                            {
+                                **b,
+                                metric_key: float(b.get(metric_key) or 0.0) * scale,
+                            }
+                            for b in source_bars
+                        ]
+            profile = build_volume_profile(
+                source_bars,
+                float(parent["low"]),
+                float(parent["high"]),
+                num_bins,
+                metric_key,
+            )
+            if profile:
+                return {
+                    **profile,
+                    "time": int(bar_time),
+                    "interval": interval,
+                    "source": source_label,
+                    "metric": metric_key,
+                }
     return None

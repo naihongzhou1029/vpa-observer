@@ -98,9 +98,28 @@ function formatTimestamp(tsSec, interval, market) {
 
 function formatVolume(vol) {
   if (!Number.isFinite(vol)) return "--";
+  if (vol >= 1e12) return `${(vol / 1e12).toFixed(2)}兆`;
   if (vol >= 1e8) return `${(vol / 1e8).toFixed(2)}億`;
   if (vol >= 1e4) return `${(vol / 1e4).toFixed(1)}萬`;
   return Math.round(vol).toLocaleString();
+}
+
+function getBarMetricValue(bar, metric) {
+  if (!bar) return 0;
+  const m = metric || "volume";
+  if (m === "amount") {
+    const amt = Number(bar.amount);
+    return Number.isFinite(amt) && amt > 0 ? amt : 0;
+  }
+  const v = Number(bar.metric_value != null ? bar.metric_value : bar.volume);
+  return Number.isFinite(v) ? v : 0;
+}
+
+function formatMetricValue(vol, metric, symbol) {
+  if (!Number.isFinite(vol)) return "--";
+  const suffix =
+    metric === "amount" ? "元" : symbol === "^TWII" ? "張" : "股";
+  return formatVolume(vol) + suffix;
 }
 
 function formatPrice(val) {
@@ -110,8 +129,14 @@ function formatPrice(val) {
 
 function getBarBaseVolume(bar) {
   if (!bar) return null;
+  if (bar.metric_ma20 != null && Number.isFinite(bar.metric_ma20)) return bar.metric_ma20;
   if (bar.vol_ma20 != null && Number.isFinite(bar.vol_ma20)) return bar.vol_ma20;
-  if (bar.vol_ratio > 0 && Number.isFinite(bar.volume)) return bar.volume / bar.vol_ratio;
+  const ratio =
+    bar.metric_ratio != null && Number.isFinite(bar.metric_ratio)
+      ? bar.metric_ratio
+      : bar.vol_ratio;
+  const metricValue = getBarMetricValue(bar);
+  if (ratio > 0 && metricValue > 0) return metricValue / ratio;
   return null;
 }
 
@@ -139,7 +164,7 @@ const PALETTE = {
   neutralVapStrong: "rgba(148, 163, 184, 0.88)",
 };
 
-function computeVisibleVap(visibleBars, numBins) {
+function computeVisibleVap(visibleBars, numBins, metric) {
   if (!visibleBars.length) return null;
 
   let minPrice = Infinity;
@@ -163,7 +188,8 @@ function computeVisibleVap(visibleBars, numBins) {
   }));
 
   for (const bar of visibleBars) {
-    if (bar.volume <= 0) continue;
+    const metricValue = getBarMetricValue(bar, metric);
+    if (metricValue <= 0) continue;
     const startBin = Math.max(
       0,
       Math.min(numBins - 1, Math.floor((bar.low - minPrice) / binSize))
@@ -186,7 +212,7 @@ function computeVisibleVap(visibleBars, numBins) {
     }
 
     for (let idx = 0, i = startBin; i <= endBin; i += 1, idx += 1) {
-      const alloc = bar.volume * (weights[idx] / weightSum);
+      const alloc = metricValue * (weights[idx] / weightSum);
       if (isUp) bins[i].upVol += alloc;
       else bins[i].downVol += alloc;
       bins[i].totalVol += alloc;
@@ -250,6 +276,7 @@ export function createNoteChart({
     name: "",
     market: "US",
     interval: "1d",
+    volumeMetric: "volume",
     noteDate: "",
     bars: [],
     barMap: new Map(),
@@ -527,7 +554,7 @@ export function createNoteChart({
   }
 
   function buildLocalBarVap(bar) {
-    const local = computeVisibleVap([bar], compactVapBins());
+    const local = computeVisibleVap([bar], compactVapBins(), state.volumeMetric);
     if (!local) return null;
     return {
       ...local,
@@ -559,7 +586,7 @@ export function createNoteChart({
     scheduleVap();
     const url = `/api/vap/bar?symbol=${encodeURIComponent(
       state.symbol
-    )}&interval=${encodeURIComponent(state.interval)}&time=${bar.time}&bins=${compactVapBins()}`;
+    )}&interval=${encodeURIComponent(state.interval)}&time=${bar.time}&bins=${compactVapBins()}&metric=${encodeURIComponent(state.volumeMetric)}`;
     try {
       const resp = await fetch(url, { cache: "no-store" });
       if (!resp.ok) throw new Error(resp.statusText || `HTTP ${resp.status}`);
@@ -1028,7 +1055,11 @@ export function createNoteChart({
         let binInfo = "";
         if (snapInfo) {
           const bin = snapInfo.bin;
-          const volText = formatVolume(bin.totalVol);
+          const volText = formatMetricValue(
+            bin.totalVol,
+            (state.selectedVap && state.selectedVap.metric) || state.volumeMetric,
+            state.symbol
+          );
           if (selVap.source === "ohlc") {
             binInfo = ` · <span class="nc-bin-info">${volText}（單根估算）</span>`;
           } else {
@@ -1083,7 +1114,7 @@ export function createNoteChart({
     if (toIdx < fromIdx) return;
 
     const visibleBars = state.bars.slice(fromIdx, toIdx + 1);
-    const vap = computeVisibleVap(visibleBars, compactVapBins());
+    const vap = computeVisibleVap(visibleBars, compactVapBins(), state.volumeMetric);
     const selBar =
       state.selectedBarTime != null ? state.barMap.get(state.selectedBarTime) : null;
     if (!vap && !selBar) {
@@ -1223,8 +1254,8 @@ export function createNoteChart({
         <span style="color:${color}">${change >= 0 ? "+" : ""}${change.toFixed(2)}%</span>
       </div>
       <div class="nc-legend-vol">
-        <span>量 <b>${formatVolume(bar.volume)}</b></span>
-        <span class="nc-dim">20MA ${baseVol != null ? formatVolume(baseVol) : "--"}</span>
+        <span>量 <b>${formatMetricValue(getBarMetricValue(bar, state.volumeMetric), state.volumeMetric, state.symbol)}</b></span>
+        <span class="nc-dim">20MA ${baseVol != null ? formatMetricValue(baseVol, state.volumeMetric, state.symbol) : "--"}</span>
         <span>量比 <b>${Number(bar.vol_ratio || 0).toFixed(2)}x</b></span>
         <span class="nc-dim">幅比 ${Number(moveRatio).toFixed(2)}x</span>
         <span class="nc-grade ${escapeHtml(bar.volume_grade || "")}">${escapeHtml(
@@ -1244,7 +1275,7 @@ export function createNoteChart({
     }));
     const volumeData = state.bars.map((bar) => ({
       time: bar.time,
-      value: bar.volume,
+      value: getBarMetricValue(bar, state.volumeMetric),
       color: volumeColorForBar(bar),
     }));
     const volMaData = state.bars
@@ -1334,6 +1365,7 @@ export function createNoteChart({
       state.symbol = data.symbol || symbol;
       state.name = data.name || "";
       state.market = data.market || state.market;
+      state.volumeMetric = data.volume_metric === "amount" ? "amount" : "volume";
       state.bars = data.bars || [];
       if (Array.isArray(data.notes)) state.notes = data.notes;
       state.markers = data.vpa_markers || [];

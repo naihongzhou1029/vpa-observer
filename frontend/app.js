@@ -23,6 +23,8 @@
     name: "台積電",
     market: "TW",
     interval: "1d",
+    volumeMetric: "volume", // "volume" | "amount"; ^TWII defaults to amount from the API
+    volumeMetricUserSet: false,
     twColorMode: true, // true: 紅漲綠跌, false: 綠漲紅跌
     showMarkers: true,
     showVap: true,
@@ -71,6 +73,7 @@
   const chkVpaMarkers = document.getElementById("chk-vpa-markers");
   const chkVap = document.getElementById("chk-vap");
   const selectVapBins = document.getElementById("vap-bins");
+  const selectVolumeMetric = document.getElementById("volume-metric");
   const tfGroup = document.getElementById("tf-group");
   const loadingOverlay = document.getElementById("loading-overlay");
   const loadingText = document.getElementById("loading-text");
@@ -469,9 +472,79 @@
   }
 
   function formatVolume(vol) {
+    if (vol >= 1e12) return (vol / 1e12).toFixed(2) + "兆";
     if (vol >= 1e8) return (vol / 1e8).toFixed(2) + "億";
     if (vol >= 1e4) return (vol / 1e4).toFixed(1) + "萬";
     return Math.round(vol).toLocaleString();
+  }
+
+  // 量單位切換：metric 為 "amount" 時數值是成交金額（元），否則是股數，
+  // 唯獨 ^TWII 的 Yahoo 量尺度是張數；後端依同一 metric 回傳量比與等級
+  function metricUnitSuffix(metric) {
+    const m = metric || state.volumeMetric;
+    if (m === "amount") {
+      return state.market === "TW" || state.symbol === "^TWII" ? "元" : "美元";
+    }
+    return state.symbol === "^TWII" ? "張" : "股";
+  }
+
+  function formatMetricValue(val, metric) {
+    if (val == null || !Number.isFinite(val)) return "--";
+    return formatVolume(val) + metricUnitSuffix(metric);
+  }
+
+  function getBarMetricValue(bar) {
+    if (!bar) return 0;
+    if (state.volumeMetric === "amount") {
+      const amt = Number(bar.amount);
+      return Number.isFinite(amt) && amt > 0 ? amt : 0;
+    }
+    const v = Number(bar.metric_value != null ? bar.metric_value : bar.volume);
+    return Number.isFinite(v) ? v : 0;
+  }
+
+  function getMetricLabel(metric) {
+    const m = metric || state.volumeMetric;
+    if (m === "amount") {
+      if (state.symbol === "^TWII") return "金額（元，證交所全市場成交金額）";
+      return state.market === "TW"
+        ? "金額（元，量×收盤估算）"
+        : "金額（美元，量×收盤估算）";
+    }
+    return state.symbol === "^TWII" ? "量（張，Yahoo）" : "量（股）";
+  }
+
+  function amountMetricAvailable() {
+    if (!state.bars.length) return false;
+    if (state.symbol === "^TWII") {
+      return state.bars.some((b) => Number(b.amount || 0) > 0);
+    }
+    if (state.symbol.startsWith("^")) return false;
+    return true;
+  }
+
+  function renderVolumeMetricControl() {
+    if (!selectVolumeMetric) return;
+    const volOpt = selectVolumeMetric.querySelector('option[value="volume"]');
+    const amtOpt = selectVolumeMetric.querySelector('option[value="amount"]');
+    if (volOpt) {
+      volOpt.textContent = state.symbol === "^TWII" ? "量（張）" : "量（股）";
+    }
+    if (amtOpt) {
+      amtOpt.textContent =
+        state.symbol === "^TWII"
+          ? "金額（元）"
+          : state.market === "TW"
+            ? "金額（元，估算）"
+            : "金額（估算）";
+      amtOpt.disabled = !amountMetricAvailable();
+    }
+    selectVolumeMetric.value = state.volumeMetric;
+    selectVolumeMetric.title =
+      state.symbol === "^TWII"
+        ? "大盤量單位：金額為證交所全市場成交金額（元），量為 Yahoo 張數；切換後量柱、均量、量比與分價量改用該單位計算"
+        : "量單位：股數為成交股數，金額為股數×收盤價估算（台股為元、美股為美元）；切換後量柱、均量、量比與分價量改用該單位計算";
+    TOOLTIP_TEXTS.volRatio = `量比：當根${getMetricLabel()} ÷ 20 期平均${getMetricLabel()}。1.0x 代表等於近 20 期平均；≥ 2.0x 為超大量、1.3 至 2.0x 為高量、0.7 至 1.3x 為均量、低於 0.7x 為縮量。`;
   }
 
   function formatPrice(val) {
@@ -481,11 +554,19 @@
 
   function getBarBaseVolume(bar) {
     if (!bar) return null;
+    if (bar.metric_ma20 != null && Number.isFinite(bar.metric_ma20)) {
+      return bar.metric_ma20;
+    }
     if (bar.vol_ma20 != null && Number.isFinite(bar.vol_ma20)) {
       return bar.vol_ma20;
     }
-    if (bar.vol_ratio > 0 && Number.isFinite(bar.volume)) {
-      return bar.volume / bar.vol_ratio;
+    const metricValue = getBarMetricValue(bar);
+    const ratio =
+      bar.metric_ratio != null && Number.isFinite(bar.metric_ratio)
+        ? bar.metric_ratio
+        : bar.vol_ratio;
+    if (ratio > 0 && metricValue > 0) {
+      return metricValue / ratio;
     }
     return null;
   }
@@ -527,7 +608,7 @@
       <span>低 <b>${formatPrice(bar.low)}</b></span>
       <span>收 <b style="color:${chgColor}">${formatPrice(bar.close)}</b></span>
       <span style="color:${chgColor}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>
-      <span>量 <b>${formatVolume(bar.volume)}</b> <small style="color:#9ca3af">(20MA ${baseVol != null ? formatVolume(baseVol) : "--"})</small></span>
+      <span>量 <b>${formatMetricValue(getBarMetricValue(bar))}</b> <small style="color:#9ca3af">(20MA ${baseVol != null ? formatMetricValue(baseVol) : "--"})</small></span>
       <span class="legend-tip" data-tip-key="volRatio" tabindex="0">量比 <b>${bar.vol_ratio.toFixed(2)}x</b></span>
       <span class="legend-tip" data-tip-key="moveRatio" tabindex="0">幅比 <b>${Number(moveRatio).toFixed(2)}x</b></span>
     `;
@@ -562,7 +643,7 @@
     }));
     const volumeData = state.bars.map((b) => ({
       time: b.time,
-      value: b.volume,
+      value: getBarMetricValue(b),
       color: volumeColorForBar(b),
     }));
     const volMaData = state.bars
@@ -597,7 +678,7 @@
       const latestBar = state.bars[state.bars.length - 1];
       const latestBase = getBarBaseVolume(latestBar);
       if (vpaBaseVolEl) {
-        vpaBaseVolEl.textContent = latestBase != null ? `基準 20MA: ${formatVolume(latestBase)}` : "基準 20MA: --";
+        vpaBaseVolEl.textContent = latestBase != null ? `基準 20MA: ${formatMetricValue(latestBase)}` : "基準 20MA: --";
       }
       updateLegend(legendDefaultBar());
     } else {
@@ -637,7 +718,7 @@
 
   async function fetchOlderPage(before, limit = CHART_PAGE_SIZE) {
     const data = await fetchJson(
-      `/api/bars?symbol=${encodeURIComponent(state.symbol)}&interval=${encodeURIComponent(state.interval)}&limit=${limit}&before=${before}`
+      `/api/bars?symbol=${encodeURIComponent(state.symbol)}&interval=${encodeURIComponent(state.interval)}&limit=${limit}&before=${before}&metric=${encodeURIComponent(state.volumeMetric)}`
     );
     return {
       bars: (data.bars || []).filter((b) => b.time < before),
@@ -776,7 +857,8 @@
     }));
 
     for (const b of visibleBars) {
-      if (b.volume <= 0) continue;
+      const metricValue = getBarMetricValue(b);
+      if (metricValue <= 0) continue;
       const startBin = Math.max(0, Math.min(numBins - 1, Math.floor((b.low - minPrice) / binSize)));
       const endBin = Math.max(0, Math.min(numBins - 1, Math.floor((b.high - minPrice) / binSize)));
       const typical = (b.high + b.low + b.close) / 3;
@@ -794,7 +876,7 @@
       }
 
       for (let idx = 0, i = startBin; i <= endBin; i++, idx++) {
-        const alloc = b.volume * (weights[idx] / weightSum);
+        const alloc = metricValue * (weights[idx] / weightSum);
         if (isUp) bins[i].upVol += alloc;
         else bins[i].downVol += alloc;
         bins[i].totalVol += alloc;
@@ -841,6 +923,24 @@
 
   // ---------------- 價格帶選取：貢獻帳本與量區累積折線 ----------------
   let lastVapContext = null;
+
+  // 最大單日旗標懸停狀態：游標移進旗標熱區時展開顯示該日實際貢獻金額，移開即收回
+  const bandFlagHover = { rect: null, time: null, hovered: false };
+  function updateBandFlagHover(point) {
+    const r = bandFlagHover.rect;
+    const inside = !!(
+      point &&
+      r &&
+      state.bandSelection &&
+      point.x >= r.x &&
+      point.x <= r.x + r.w &&
+      point.y >= r.y &&
+      point.y <= r.y + r.h
+    );
+    if (inside === bandFlagHover.hovered) return;
+    bandFlagHover.hovered = inside;
+    scheduleVapRedraw();
+  }
 
   function getVapStripMetrics(width) {
     const priceScaleWidth = chart.priceScale("right").width() || 80;
@@ -893,8 +993,9 @@
     }
     for (let pos = 0; pos < visibleBars.length; pos++) {
       const b = visibleBars[pos];
+      const metricValue = getBarMetricValue(b);
       let contrib = 0;
-      if (b.volume > 0 && b.high >= bandLow && b.low <= bandHigh) {
+      if (metricValue > 0 && b.high >= bandLow && b.low <= bandHigh) {
         const startBin = Math.max(0, Math.min(numBins - 1, Math.floor((b.low - minPrice) / binSize)));
         const endBin = Math.max(0, Math.min(numBins - 1, Math.floor((b.high - minPrice) / binSize)));
         const typical = (b.high + b.low + b.close) / 3;
@@ -911,13 +1012,13 @@
           for (let idx = 0, i = startBin; i <= endBin; i++, idx++) {
             const overlap = Math.min(vap.bins[i].high, bandHigh) - Math.max(vap.bins[i].low, bandLow);
             if (overlap <= 0) continue;
-            const alloc = b.volume * (weights[idx] / weightSum);
+            const alloc = metricValue * (weights[idx] / weightSum);
             contrib += alloc * Math.min(1, overlap / binSize);
           }
         }
       }
       if (!(contrib > 1e-9)) contrib = 0;
-      entries.push({ pos, time: b.time, contrib, isUp: b.close >= b.open, volume: b.volume });
+      entries.push({ pos, time: b.time, contrib, isUp: b.close >= b.open, volume: metricValue });
       total += contrib;
     }
 
@@ -1022,7 +1123,7 @@
           ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
           : null;
       const label =
-        buyPct == null ? `總量 ${formatVolume(total)}` : `總量 ${formatVolume(total)}（買 ${buyPct}%）`;
+        buyPct == null ? `總量 ${formatMetricValue(total)}` : `總量 ${formatMetricValue(total)}（買 ${buyPct}%）`;
       const tw = ctx.measureText(label).width;
       const w = tw + 12;
       const h = 18;
@@ -1138,8 +1239,20 @@
         const segTopY = cappedSegTopY(me.contrib, me.volume);
         const barTopY = segTopY != null && Number.isFinite(segTopY) ? segTopY : pane.baseline;
         let flagRect = null;
-        if (drawBandLabelPill(ctx, `⛳️${Math.round(ledger.maxShare * 100)}%`, xs[me.pos], pane.paneTop + 13, placed)) {
+        const shareText = `⛳️${Math.round(ledger.maxShare * 100)}%`;
+        const isFlagHovered =
+          bandFlagHover.hovered && bandFlagHover.time === me.time;
+        const flagLabel = isFlagHovered
+          ? `${shareText} · ${formatMetricValue(me.contrib)}`
+          : shareText;
+        if (drawBandLabelPill(ctx, flagLabel, xs[me.pos], pane.paneTop + 13, placed)) {
           flagRect = placed[placed.length - 1];
+          bandFlagHover.rect = { ...flagRect };
+          bandFlagHover.time = me.time;
+        } else {
+          bandFlagHover.rect = null;
+          bandFlagHover.time = null;
+          bandFlagHover.hovered = false;
         }
         if (flagRect) {
           const yEnd = flagRect.y + flagRect.h;
@@ -1252,7 +1365,7 @@
     scheduleVapRedraw();
     const url = `/api/vap/bar?symbol=${encodeURIComponent(
       state.symbol
-    )}&interval=${encodeURIComponent(state.interval)}&time=${bar.time}&bins=${state.vapBins}`;
+    )}&interval=${encodeURIComponent(state.interval)}&time=${bar.time}&bins=${state.vapBins}&metric=${encodeURIComponent(state.volumeMetric)}`;
     try {
       const data = await fetchJson(url, { cache: "no-store" });
       if (seq !== state.selectedVapSeq || state.selectedBarTime !== bar.time) return;
@@ -1635,7 +1748,7 @@
       let binInfo = "";
       if (snapInfo) {
         const bin = snapInfo.bin;
-        const volText = formatVolume(bin.totalVol);
+        const volText = formatMetricValue(bin.totalVol, selVap.metric || state.volumeMetric);
         if (selVap.source === "ohlc") {
           binInfo = ` · <span class="vap-bin-info">${volText}（單根估算）</span>`;
         } else {
@@ -2942,6 +3055,7 @@
       state.selectedVapBinIdx = null;
     }
     lastCrosshairPoint = nextPoint;
+    updateBandFlagHover(nextPoint);
     if (state.selectedBarTime != null) scheduleVapRedraw();
     if (!hasCrosshair) {
       setLegendInspecting(false);
@@ -3410,14 +3524,27 @@
     state.hasOlderBars = false;
     updateLoadOlderLinePosition();
     lastCrosshairPoint = null;
+    if (symbol !== state.symbol) state.volumeMetricUserSet = false;
+    const requestedMetric = state.volumeMetricUserSet ? state.volumeMetric : null;
     setLoading(true, `載入 ${symbol} (${TF_LABELS[interval] || interval})...`);
     try {
+      const metricQuery = requestedMetric
+        ? `&metric=${encodeURIComponent(requestedMetric)}`
+        : "";
       const data = await fetchJson(
-        `/api/bars?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${CHART_PAGE_SIZE}`
+        `/api/bars?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${CHART_PAGE_SIZE}${metricQuery}`
       );
       state.symbol = data.symbol;
       state.name = data.name;
       state.market = data.market;
+      state.volumeMetric =
+        data.volume_metric === "amount" || data.volume_metric === "volume"
+          ? data.volume_metric
+          : requestedMetric ||
+            (data.symbol === "^TWII" &&
+            (data.bars || []).some((b) => Number(b.amount || 0) > 0)
+              ? "amount"
+              : "volume");
       state.lastSyncedAt = data.last_synced_at || null;
       renderSyncButton();
       state.interval = data.interval;
@@ -3425,6 +3552,7 @@
       state.markers = data.vpa_markers || [];
       state.notes = data.notes || [];
       state.barMap = new Map(state.bars.map((b) => [b.time, b]));
+      renderVolumeMetricControl();
       state.hasOlderBars = state.bars.length >= CHART_PAGE_SIZE;
 
       // Adjust time axis visibility for daily vs intraday
@@ -3926,6 +4054,17 @@
     }
     scheduleVapRedraw();
   });
+
+  if (selectVolumeMetric) {
+    selectVolumeMetric.addEventListener("change", () => {
+      const next = selectVolumeMetric.value;
+      if (next === state.volumeMetric) return;
+      state.volumeMetric = next;
+      state.volumeMetricUserSet = true;
+      renderVolumeMetricControl();
+      loadChart(state.symbol, state.interval);
+    });
+  }
 
   selectVapBins.addEventListener("change", () => {
     state.vapBins = parseInt(selectVapBins.value, 10) || 40;

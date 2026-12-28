@@ -47,8 +47,15 @@ def _detect_signal(row: pd.Series) -> tuple[str, str, str, str, str]:
     return ("", "", "", "", "")
 
 
-def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute VPA metrics, volume grades, and chart markers for OHLCV bars."""
+def analyze_vpa(
+    bars: list[dict[str, Any]], metric: str = "volume"
+) -> dict[str, Any]:
+    """Compute VPA metrics, volume grades, and chart markers for OHLCV bars.
+
+    ``metric`` selects the series behind vol_ma20 / vol_ratio / grades /
+    signals: ``"volume"`` (shares, or Yahoo lots for ^TWII) or ``"amount"``
+    (turnover NT$). Raw ``volume`` and ``amount`` are always returned.
+    """
     if not bars:
         return {
             "bars": [],
@@ -60,16 +67,26 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
             },
         }
 
+    metric_key = "amount" if metric == "amount" else "volume"
     df = pd.DataFrame(bars)
+    for col in ("volume", "amount"):
+        if col not in df.columns:
+            df[col] = 0.0
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
     df["body"] = (df["close"] - df["open"]).abs()
     prev_close = df["close"].shift(1)
     # 幅比：收盤相對前收盤的淨位移 |收 − 前收|（等於實體加跳空），
     # 以 20 期平均同值為基準；首根沒有前收，退回首根實體 |收 − 開|。
     df["net_move"] = (df["close"] - prev_close).abs().fillna(df["body"])
-    df["vol_ma20"] = df["volume"].rolling(window=20, min_periods=1).mean()
+    df["metric_value"] = df[metric_key]
+    df["vol_ma20"] = df[metric_key].rolling(window=20, min_periods=1).mean()
+    df["metric_ma20"] = df["vol_ma20"]
     df["net_move_ma20"] = df["net_move"].rolling(window=20, min_periods=1).mean()
 
-    df["vol_ratio"] = np.where(df["vol_ma20"] > 0, df["volume"] / df["vol_ma20"], 1.0)
+    df["vol_ratio"] = np.where(
+        df["vol_ma20"] > 0, df[metric_key] / df["vol_ma20"], 1.0
+    )
+    df["metric_ratio"] = df["vol_ratio"]
     df["net_move_ratio"] = np.where(
         df["net_move_ma20"] > 0, df["net_move"] / df["net_move_ma20"], 1.0
     )
@@ -85,7 +102,7 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
         net_move_ratio = round(float(row["net_move_ratio"]), 2)
         grade = _classify_volume_grade(vol_ratio)
         # Skip signal detection on the very first 3 warmup bars
-        if idx >= 3 and row["volume"] > 0:
+        if idx >= 3 and row[metric_key] > 0:
             sig_code, sig_label, sig_desc, m_pos, m_shape = _detect_signal(row)
         else:
             sig_code, sig_label, sig_desc, m_pos, m_shape = ("", "", "", "", "")
@@ -99,6 +116,10 @@ def analyze_vpa(bars: list[dict[str, Any]]) -> dict[str, Any]:
                 "low": round(float(row["low"]), 4),
                 "close": round(float(row["close"]), 4),
                 "volume": float(row["volume"]),
+                "amount": float(row["amount"]),
+                "metric_value": float(row["metric_value"]),
+                "metric_ma20": round(float(row["metric_ma20"]), 2),
+                "metric_ratio": vol_ratio,
                 "vol_ma20": round(float(row["vol_ma20"]), 2),
                 "vol_ratio": vol_ratio,
                 "net_move": net_move,
