@@ -141,9 +141,7 @@
     const item = state.watchlist.find((i) => i.symbol === state.symbol);
     const iso = state.lastSyncedAt || (item && item.last_synced_at) || null;
     const text = formatSyncTime(iso);
-    btnSync.textContent = text
-      ? `最後同步時間：${text}`
-      : "最後同步時間：尚未同步";
+    btnSync.textContent = text ? `同步：${text}` : "同步：尚未同步";
     btnSync.title = state.symbol
       ? `立即同步 ${state.symbol} 最新資料`
       : "立即同步最新資料";
