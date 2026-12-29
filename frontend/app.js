@@ -2757,7 +2757,10 @@
       return;
     }
     if (
-      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      (event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowRight") &&
       !event.isComposing &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -2765,8 +2768,13 @@
       !event.shiftKey &&
       !isTextEditable(document.activeElement)
     ) {
-      const delta = event.key === "ArrowUp" ? 1 : -1;
-      if (stepSelectedVapBin(delta)) event.preventDefault();
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        const delta = event.key === "ArrowUp" ? 1 : -1;
+        if (stepSelectedVapBin(delta)) event.preventDefault();
+      } else {
+        const delta = event.key === "ArrowLeft" ? -1 : 1;
+        if (shiftVisibleRangeByOne(delta)) event.preventDefault();
+      }
     }
   });
 
@@ -4079,6 +4087,17 @@
       closeSuggestions();
     }
   });
+  // 方向鍵左右：可見範圍逐根平移（寬度不變），← 往過去一格、→ 往未來一格
+  function shiftVisibleRangeByOne(delta) {
+    const range = chart.timeScale().getVisibleLogicalRange();
+    if (!range) return false;
+    chart.timeScale().setVisibleLogicalRange({
+      from: range.from + delta,
+      to: range.to + delta,
+    });
+    return true;
+  }
+
   function isTextEditable(el) {
     if (!el) return false;
     if (el.isContentEditable) return true;

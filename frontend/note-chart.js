@@ -1726,6 +1726,19 @@ export function createNoteChart({
     return false;
   }
 
+  // 方向鍵左右：可見範圍逐根平移（寬度不變），← 往過去一格、→ 往未來一格；
+  // 鎖定頁面時一併停用，與拖曳／縮放手勢的鎖定範圍一致
+  function shiftVisibleRangeByOne(delta) {
+    if (state.locked) return false;
+    const range = chart.timeScale().getVisibleLogicalRange();
+    if (!range) return false;
+    chart.timeScale().setVisibleLogicalRange({
+      from: range.from + delta,
+      to: range.to + delta,
+    });
+    return true;
+  }
+
   function findPocBinIndex(selVap) {
     if (!selVap || !Array.isArray(selVap.bins) || !selVap.bins.length) return -1;
     let bestIdx = -1;
@@ -3091,7 +3104,10 @@ export function createNoteChart({
       return;
     }
     if (
-      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      (event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowRight") &&
       !event.isComposing &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -3099,8 +3115,13 @@ export function createNoteChart({
       !event.shiftKey &&
       !isTextEditable(document.activeElement)
     ) {
-      const delta = event.key === "ArrowUp" ? 1 : -1;
-      if (stepSelectedVapBin(delta)) event.preventDefault();
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        const delta = event.key === "ArrowUp" ? 1 : -1;
+        if (stepSelectedVapBin(delta)) event.preventDefault();
+      } else {
+        const delta = event.key === "ArrowLeft" ? -1 : 1;
+        if (shiftVisibleRangeByOne(delta)) event.preventDefault();
+      }
     }
   });
 

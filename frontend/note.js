@@ -5,7 +5,7 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261224aa";
+  const VERSION = "20261224ac";
   const CHART_PREF_KEY = "vpa-note-chart";
   const CHART_LOCK_PREF_KEY = "vpa-note-chart-locked";
   const MODE_PREF_KEY = "vpa-note-mode";
@@ -1446,7 +1446,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     el.chartLock.setAttribute("aria-pressed", chartLocked ? "true" : "false");
     el.chartLock.textContent = chartLocked ? "🔒 鎖定頁面" : "🔓 鎖定頁面";
     el.chartLock.title = chartLocked
-      ? "頁面已鎖定（拖曳平移、滾輪與雙指縮放、座標軸拖曳停用），點擊解鎖"
+      ? "頁面已鎖定（拖曳平移、滾輪與雙指縮放、座標軸拖曳、方向鍵平移停用），點擊解鎖"
       : "鎖住目前的時間窗與 K 棒寬度，避免誤觸拖曳或縮放推走畫面";
   }
 
