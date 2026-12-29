@@ -117,23 +117,52 @@ class RuleWidget extends WidgetType {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(alt, src) {
+  constructor(alt, src, from = -1, to = -1, selected = false) {
     super();
     this.alt = alt;
     this.src = src;
+    this.from = from;
+    this.to = to;
+    // selected 進 eq：選取狀態改變才會觸發 updateDOM 更新外框，否則 DOM 被沿用時外框不會跟著變
+    this.selected = selected;
   }
 
   eq(other) {
-    return other.alt === this.alt && other.src === this.src;
+    return (
+      other.alt === this.alt &&
+      other.src === this.src &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.selected === this.selected
+    );
   }
 
-  toDOM() {
+  isSelected(view) {
+    if (!view || this.from < 0) return false;
+    const sel = view.state.selection.main;
+    return !sel.empty && sel.from <= this.from && sel.to >= this.to;
+  }
+
+  toDOM(view) {
     const wrap = document.createElement("span");
     wrap.className = "cm-live-image";
+    if (this.selected || this.isSelected(view)) wrap.classList.add("is-selected");
     const img = document.createElement("img");
     img.src = this.src;
     img.alt = this.alt;
     img.loading = "lazy";
+    // 圖片在預覽模式下是單一單位（像 Word／Google Docs 的嵌入圖片）：點擊直接選取整張圖，
+    // 不把游標放進圖的原始碼裡。刪除用 Backspace／Delete（原子範圍保證整段刪除）。
+    if (view && this.from >= 0) {
+      wrap.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        view.dispatch({
+          selection: { anchor: this.from, head: this.to },
+        });
+        view.focus();
+      });
+    }
     wrap.append(img);
     if (this.alt) {
       const caption = document.createElement("span");
@@ -142,6 +171,11 @@ class ImageWidget extends WidgetType {
       wrap.append(caption);
     }
     return wrap;
+  }
+
+  updateDOM(dom, view) {
+    dom.classList.toggle("is-selected", this.selected || this.isSelected(view));
+    return true;
   }
 
   ignoreEvent() {
@@ -164,7 +198,7 @@ function overlapsBlocked(blocked, from, to) {
   return false;
 }
 
-function scanInline(text, base, blocked, out, touched) {
+function scanInline(text, base, blocked, out, touched, covers) {
   if (text.length > LARGE_LINE) return;
 
   const pushPair = (from, to, innerFrom, innerTo, className) => {
@@ -180,10 +214,12 @@ function scanInline(text, base, blocked, out, touched) {
   while ((match = INLINE_IMAGE_RE.exec(text))) {
     const from = base + match.index;
     const to = from + match[0].length;
-    if (touched(from, to) || overlapsBlocked(blocked, from, to)) continue;
+    // 圖片一律渲染成圖、不因游標碰到而露出原始碼（原始碼只是底層儲存形式）；
+    // 游標移動／刪除以 atomicRanges 為準整段跳過或整段刪除。
+    if (overlapsBlocked(blocked, from, to)) continue;
     out.push(
       Decoration.replace({
-        widget: new ImageWidget(match[1] || "", match[2]),
+        widget: new ImageWidget(match[1] || "", match[2], from, to, covers(from, to)),
       }).range(from, to)
     );
     blocked.push([from, to]);
@@ -252,6 +288,9 @@ function buildDecorations(state) {
   const ranges = state.selection.ranges;
   const focused = state.field(noteFocusField);
   const touched = (from, to) => focused && rangeTouches(ranges, from, to);
+  // 選取範圍完整涵蓋某段時才算該段被選中（圖片外框用，與 touched 露出原始碼的判斷分開）
+  const covers = (from, to) =>
+    ranges.some((range) => !range.empty && range.from <= from && range.to >= to);
   let inFence = false;
 
   for (let n = 1; n <= doc.lines; n += 1) {
@@ -354,16 +393,22 @@ function buildDecorations(state) {
     }
 
     const imageLine = IMAGE_LINE_RE.exec(text);
-    if (imageLine && !touched(line.from, line.to)) {
+    if (imageLine) {
       decorations.push(
         Decoration.replace({
-          widget: new ImageWidget(imageLine[1] || "", imageLine[2]),
+          widget: new ImageWidget(
+            imageLine[1] || "",
+            imageLine[2],
+            line.from,
+            line.to,
+            covers(line.from, line.to)
+          ),
         }).range(line.from, line.to)
       );
       continue;
     }
 
-    scanInline(text, line.from, blocked, decorations, touched);
+    scanInline(text, line.from, blocked, decorations, touched, covers);
   }
 
   return Decoration.set(decorations, true);
@@ -435,6 +480,24 @@ const livePreviewField = StateField.define({
     return decorations;
   },
   provide: (field) => EditorView.decorations.from(field),
+});
+
+// 圖片的 replace 範圍同時註冊為 atomicRanges：游標移動整段跳過、Backspace／Delete 整段刪掉，
+// 方向鍵或 Shift 擴展選取碰到圖片時也以整張圖為單位。其餘裝飾（粗體、標題標記、列表符號等）
+// 不註冊，維持原本逐字編輯與「游標碰到即露出原始碼」的行為。
+const imageAtomicRanges = EditorView.atomicRanges.of((view) => {
+  const deco = view.state.field(livePreviewField, false);
+  if (!deco) return Decoration.none;
+  const ranges = [];
+  const iter = deco.iter();
+  while (iter.value) {
+    const spec = iter.value.spec;
+    if (spec && spec.widget instanceof ImageWidget) {
+      ranges.push(iter.value.range(iter.from, iter.to));
+    }
+    iter.next();
+  }
+  return ranges.length ? Decoration.set(ranges, true) : Decoration.none;
 });
 
 const noteTheme = EditorView.theme(
@@ -545,7 +608,7 @@ function continueList(view, isEnter) {  if (!isEnter) return false;
 
 export function createNoteEditor({ parent, value = "", onChange } = {}) {
   const modeCompartment = new Compartment();
-  const liveExtension = [livePreviewField, EditorView.lineWrapping];
+  const liveExtension = [livePreviewField, imageAtomicRanges, EditorView.lineWrapping];
 
   const view = new EditorView({
     parent,

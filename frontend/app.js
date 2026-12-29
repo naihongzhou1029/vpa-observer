@@ -412,6 +412,39 @@
     },
   });
 
+  // 按住 Alt（macOS 的 Option 鍵）時暫時關閉滾輪水平平移，只保留垂直滾動縮放，
+  // 濾掉觸控板斜滑混入的水平位移，讓縮放只改變 K 棒寬度。套件原生沒有修飾鍵鎖軸，
+  // 靠的是在捕捉階段依事件當下的 altKey 切換 handleScroll.mouseWheel：套件自身的
+  // wheel 監聽在內層元素上，捕捉階段先執行，改好的選項會在同一顆事件被讀到。
+  let altWheelPanLocked = false;
+  function setAltWheelPanLock(locked) {
+    if (locked === altWheelPanLocked) return;
+    altWheelPanLocked = locked;
+    const scrollOptions = chart.options().handleScroll;
+    chart.applyOptions({
+      handleScroll: {
+        ...(scrollOptions && typeof scrollOptions === "object" ? scrollOptions : {}),
+        mouseWheel: !locked,
+      },
+    });
+  }
+  chartContainer.addEventListener(
+    "wheel",
+    (event) => setAltWheelPanLock(!!event.altKey),
+    { capture: true, passive: true }
+  );
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Alt") return;
+    event.preventDefault();
+    setAltWheelPanLock(true);
+  });
+  document.addEventListener("keyup", (event) => {
+    if (event.key !== "Alt") return;
+    event.preventDefault();
+    setAltWheelPanLock(false);
+  });
+  window.addEventListener("blur", () => setAltWheelPanLock(false));
+
   const candleSeries = chart.addCandlestickSeries({
     upColor: "#ef4444",
     downColor: "#22c55e",
@@ -1171,7 +1204,7 @@
     return true;
   }
 
-  function drawBandPriceHighlight(ctx, band, plotRight, total, buyShare) {
+  function drawBandPriceHighlight(ctx, band, plotRight) {
     const yTopRaw = candleSeries.priceToCoordinate(band.high);
     const yBotRaw = candleSeries.priceToCoordinate(band.low);
     if (yTopRaw == null && yBotRaw == null) return;
@@ -1209,33 +1242,44 @@
       plotRight - 8,
       yBot > plotH - 10 ? yBot - 6 : yBot + fontPx + 2
     );
-    // 總量與買盤佔比直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）
-    if (total != null && Number.isFinite(total)) {
-      const buyPct =
-        total > 0 && buyShare != null && Number.isFinite(buyShare)
-          ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
-          : null;
-      const label =
-        buyPct == null ? `總量 ${formatMetricValue(total)}` : `總量 ${formatMetricValue(total)}（買 ${buyPct}%）`;
-      const tw = ctx.measureText(label).width;
-      const w = tw + 16;
-      const h = fontPx + 8;
-      const x = Math.max(4, plotRight - w - 8);
-      let y = yBot + fontPx + 8;
-      if (y + h > paneTop - 2) y = Math.max(2, yBot - h - 4);
-      ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
-      ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
-      else ctx.rect(x, y, w, h);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, x + 8, y + h / 2 + 0.5);
-    }
+    ctx.restore();
+  }
+
+  // 總量與買盤佔比標籤：直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）。
+  // 必須在進帳量柱與進帳日 K 棒重畫（drawBandVolumeOverlay）之後才畫，否則標籤會被重畫的 K 棒蓋住。
+  function drawBandTotalLabel(ctx, band, plotRight, total, buyShare) {
+    if (total == null || !Number.isFinite(total)) return;
+    const yBotRaw = candleSeries.priceToCoordinate(band.low);
+    if (yBotRaw == null) return;
+    const { plotH, paneTop } = getVolumePaneMetrics(chartContainer.clientHeight);
+    const yBot = Math.max(0, Math.min(plotH, yBotRaw));
+    ctx.save();
+    const fontPx = bandLabelFontPx();
+    ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
+    const buyPct =
+      total > 0 && buyShare != null && Number.isFinite(buyShare)
+        ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
+        : null;
+    const label =
+      buyPct == null ? `總量 ${formatMetricValue(total)}` : `總量 ${formatMetricValue(total)}（買 ${buyPct}%）`;
+    const tw = ctx.measureText(label).width;
+    const w = tw + 16;
+    const h = fontPx + 8;
+    const x = Math.max(4, plotRight - w - 8);
+    let y = yBot + fontPx + 8;
+    if (y + h > paneTop - 2) y = Math.max(2, yBot - h - 4);
+    ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#e2e8f0";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + 8, y + h / 2 + 0.5);
     ctx.restore();
   }
 
@@ -2013,7 +2057,7 @@
     }
 
     if (bandLedger && state.bandSelection) {
-      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight, bandLedger.total, bandLedger.buyShare);
+      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight);
       drawBandVolumeOverlay(vapCtx, {
         ledger: bandLedger,
         visibleBars,
@@ -2021,6 +2065,8 @@
         plotRight,
         palette,
       });
+      // 總量標籤最後畫，避免被進帳日 K 棒重畫蓋住（重畫在 drawBandVolumeOverlay 末段）
+      drawBandTotalLabel(vapCtx, state.bandSelection, plotRight, bandLedger.total, bandLedger.buyShare);
     }
 
     if (selBar) {

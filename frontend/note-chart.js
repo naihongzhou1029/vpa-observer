@@ -636,7 +636,7 @@ export function createNoteChart({
     return true;
   }
 
-  function drawBandPriceHighlight(ctx, band, plotRight, total, buyShare) {
+  function drawBandPriceHighlight(ctx, band, plotRight) {
     const yTopRaw = candleSeries.priceToCoordinate(band.high);
     const yBotRaw = candleSeries.priceToCoordinate(band.low);
     if (yTopRaw == null && yBotRaw == null) return;
@@ -674,35 +674,46 @@ export function createNoteChart({
       plotRight - 8,
       yBot > plotH - 10 ? yBot - 6 : yBot + fontPx + 2
     );
-    // 總量與買盤佔比直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）
-    if (total != null && Number.isFinite(total)) {
-      const buyPct =
-        total > 0 && buyShare != null && Number.isFinite(buyShare)
-          ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
-          : null;
-      const label =
-        buyPct == null
-          ? `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}`
-          : `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}（買 ${buyPct}%）`;
-      const tw = ctx.measureText(label).width;
-      const w = tw + 16;
-      const h = fontPx + 8;
-      const x = Math.max(4, plotRight - w - 8);
-      let y = yBot + fontPx + 8;
-      if (y + h > paneTop - 2) y = Math.max(2, yBot - h - 4);
-      ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
-      ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
-      else ctx.rect(x, y, w, h);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, x + 8, y + h / 2 + 0.5);
-    }
+    ctx.restore();
+  }
+
+  // 總量與買盤佔比標籤：直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）。
+  // 必須在進帳量柱與進帳日 K 棒重畫（drawBandVolumeOverlay）之後才畫，否則標籤會被重畫的 K 棒蓋住。
+  function drawBandTotalLabel(ctx, band, plotRight, total, buyShare) {
+    if (total == null || !Number.isFinite(total)) return;
+    const yBotRaw = candleSeries.priceToCoordinate(band.low);
+    if (yBotRaw == null) return;
+    const { plotH, paneTop } = getVolumePaneMetrics(container.clientHeight);
+    const yBot = Math.max(0, Math.min(plotH, yBotRaw));
+    ctx.save();
+    const fontPx = bandLabelFontPx();
+    ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
+    const buyPct =
+      total > 0 && buyShare != null && Number.isFinite(buyShare)
+        ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
+        : null;
+    const label =
+      buyPct == null
+        ? `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}`
+        : `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}（買 ${buyPct}%）`;
+    const tw = ctx.measureText(label).width;
+    const w = tw + 16;
+    const h = fontPx + 8;
+    const x = Math.max(4, plotRight - w - 8);
+    let y = yBot + fontPx + 8;
+    if (y + h > paneTop - 2) y = Math.max(2, yBot - h - 4);
+    ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#e2e8f0";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + 8, y + h / 2 + 0.5);
     ctx.restore();
   }
 
@@ -1735,7 +1746,7 @@ export function createNoteChart({
     }
 
     if (bandLedger && state.bandSelection) {
-      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight, bandLedger.total, bandLedger.buyShare);
+      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight);
       drawBandVolumeOverlay(vapCtx, {
         ledger: bandLedger,
         visibleBars,
@@ -1743,6 +1754,8 @@ export function createNoteChart({
         plotRight,
         palette: PALETTE,
       });
+      // 總量標籤最後畫，避免被進帳日 K 棒重畫蓋住（重畫在 drawBandVolumeOverlay 末段）
+      drawBandTotalLabel(vapCtx, state.bandSelection, plotRight, bandLedger.total, bandLedger.buyShare);
     }
 
     if (selBar) {
