@@ -5,7 +5,7 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261224u";
+  const VERSION = "20261224w";
   const CHART_PREF_KEY = "vpa-note-chart";
   const MODE_PREF_KEY = "vpa-note-mode";
   const MOBILE_QUERY = "(max-width: 900px)";
@@ -69,6 +69,8 @@
     chartReadout: document.getElementById("note-chart-readout"),
     chartStatus: document.getElementById("note-chart-status"),
     chartSync: document.getElementById("note-chart-sync"),
+    chartCopy: document.getElementById("note-chart-copy"),
+    chartInsert: document.getElementById("note-chart-insert"),
     tfGroup: document.getElementById("note-tf-group"),
     chartMenu: document.getElementById("note-chart-menu"),
     chartMenuBackdrop: document.getElementById("note-chart-menu-backdrop"),
@@ -110,6 +112,7 @@
   let chartResizeTimer = null;
   let noteSwitchSeq = 0;
   let noteMenuTarget = null;
+  let chartCaptureBusy = false;
   let exportingPdf = false;
   let printTitleRestoreTimer = null;
   let pendingExportContent = "";
@@ -1418,6 +1421,70 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     }
   }
 
+  // 線圖快照兩個出口：「使用」把目前畫面貼到筆記游標所在處（走與貼上圖片相同的壓縮嵌入流程），
+  // 「複製」把同一張圖以 PNG 原始解析度寫入剪貼簿，供其他工具後製
+  function chartReadyForCapture() {
+    if (!chartApi || chartCaptureBusy || chartLoading) return false;
+    const chartState = chartApi.getState();
+    return !!(chartState && Array.isArray(chartState.bars) && chartState.bars.length);
+  }
+
+  function updateChartCaptureButtons() {
+    const ready = chartReadyForCapture();
+    [el.chartCopy, el.chartInsert].forEach((btn) => {
+      if (btn) btn.disabled = !ready;
+    });
+  }
+
+  async function copyChartSnapshot() {
+    if (!chartReadyForCapture()) {
+      showToast("線圖尚未載入完成，無法複製");
+      return;
+    }
+    chartCaptureBusy = true;
+    updateChartCaptureButtons();
+    try {
+      if (
+        !navigator.clipboard ||
+        typeof navigator.clipboard.write !== "function" ||
+        typeof ClipboardItem === "undefined"
+      ) {
+        throw new Error("此瀏覽器或連線環境不支援圖片剪貼簿");
+      }
+      const blob = await chartApi.getSnapshotBlob("image/png");
+      if (!blob) throw new Error("線圖快照產生失敗");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      showToast("線圖已複製到剪貼簿，可貼到其他工具後製");
+    } catch (err) {
+      showToast(`線圖複製失敗：${err && err.message ? err.message : err}`);
+    } finally {
+      chartCaptureBusy = false;
+      updateChartCaptureButtons();
+    }
+  }
+
+  async function insertChartSnapshot() {
+    if (!chartReadyForCapture()) {
+      showToast("線圖尚未載入完成，無法貼入");
+      return;
+    }
+    chartCaptureBusy = true;
+    updateChartCaptureButtons();
+    try {
+      const blob = await chartApi.getSnapshotBlob("image/png");
+      if (!blob) {
+        showToast("線圖快照產生失敗");
+        return;
+      }
+      await insertImageBlob(blob, `${symbol}線圖`);
+      // 手機版線圖是全螢幕覆蓋層，貼入後關閉它讓使用者直接看到圖在內文裡的位置
+      if (isMobileLayout()) closeChartOverlay();
+    } finally {
+      chartCaptureBusy = false;
+      updateChartCaptureButtons();
+    }
+  }
+
   function initFallback(reason = "") {
     usingFallback = true;
     editorApi = null;
@@ -1620,6 +1687,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       el.chartStatus.textContent = `線圖載入失敗：${err.message}`;
     } finally {
       chartLoading = false;
+      updateChartCaptureButtons();
     }
   }
 
@@ -1696,6 +1764,9 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       loadChartData(tf);
     });
     el.chartSync.addEventListener("click", syncChart);
+    if (el.chartCopy) el.chartCopy.addEventListener("click", copyChartSnapshot);
+    if (el.chartInsert) el.chartInsert.addEventListener("click", insertChartSnapshot);
+    updateChartCaptureButtons();
   }
 
   function setupToolbar() {

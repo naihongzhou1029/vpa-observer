@@ -10,7 +10,7 @@
   <title>投資筆記 · VPA-Observer</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/note.css?v=20261224u" />
+  <link rel="stylesheet" href="/static/note.css?v=20261224w" />
   <script type="importmap">
     {
       "imports": {
@@ -107,6 +107,8 @@
           <button type="button" data-tf="1mo">月K</button>
         </div>
         <div class="note-chart-actions">
+          <button type="button" id="note-chart-copy" class="note-chart-capture-btn" title="把右側線圖目前畫面（含時間窗、價位帶、加註標籤與圖例）複製成圖片到剪貼簿，供其他工具後製" disabled>📋 複製</button>
+          <button type="button" id="note-chart-insert" class="note-chart-capture-btn is-primary" title="把右側線圖目前畫面快照成圖片，直接貼到筆記游標所在處" disabled>⬅️ 使用</button>
           <button type="button" id="note-chart-sync" class="note-chart-icon" title="同步這個標的的最新資料">↻</button>
           <button type="button" id="note-chart-close" class="note-chart-icon note-chart-close" title="關閉線圖">✕</button>
         </div>
@@ -119,7 +121,7 @@
         <div id="note-chart-status" class="note-chart-status hidden"></div>
       </div>
       <div class="note-chart-foot">
-        <span class="note-chart-hint">拖曳平移 · 滾輪縮放 · 點擊 K 棒看單根分價量 · 拖曳 VAP 量條選價位帶 · 點亮暗標籤加註 OHLC／成交量／日期 · 右鍵編輯筆記</span>
+        <span class="note-chart-hint">拖曳平移 · 滾輪縮放 · 點擊 K 棒看單根分價量 · 拖曳 VAP 量條選價位帶 · 點亮暗標籤加註 OHLC／成交量／日期 · 右上「複製」送剪貼簿、「使用」貼入筆記 · 右鍵編輯筆記</span>
       </div>
     </aside>
   </main>
@@ -157,6 +159,6 @@
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
-  <script type="module" src="/static/note.js?v=20261224u"></script>
+  <script type="module" src="/static/note.js?v=20261224w"></script>
 </body>
 </html>

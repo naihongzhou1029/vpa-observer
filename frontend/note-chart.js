@@ -3041,6 +3041,253 @@ export function createNoteChart({
     }
   });
 
+  // ---------------- 線圖快照：把目前調整好的畫面合成一張圖（貼入筆記或複製到剪貼簿） ----------------
+  // 圖表本身與 VAP 覆蓋層都是 canvas，依畫面上的堆疊順序（z-index 再 DOM 順序）原樣畫進新畫布；
+  // HTML 圖層（圖例、右上讀值、狀態訊息）不是 canvas，改依它們在畫面上的位置與計算後
+  // 樣式（背景、邊框、字體、顏色）逐框重繪文字，版位與螢幕上看到的一致。深灰候選標籤只有游標
+  // 停在 K 棒上才出現，按下按鈕時游標已離開圖表，畫面裡只剩已加註的亮色標籤，同螢幕所見。
+  function traceSnapshotRoundRect(ctx, x, y, w, h, r) {
+    const rad = Math.max(0, Math.min(r || 0, w / 2, h / 2));
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, rad);
+    else ctx.rect(x, y, w, h);
+  }
+
+  function snapshotCaretOffset(node, x, y) {
+    try {
+      if (typeof document.caretRangeFromPoint === "function") {
+        const caret = document.caretRangeFromPoint(x, y);
+        return caret && caret.startContainer === node ? caret.startOffset : null;
+      }
+      if (typeof document.caretPositionFromPoint === "function") {
+        const caret = document.caretPositionFromPoint(x, y);
+        return caret && caret.offsetNode === node ? caret.offset : null;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function drawSnapshotDomOverlay(ctx, root, containerRect) {
+    if (!root) return;
+    const rootStyle = window.getComputedStyle(root);
+    if (rootStyle.display === "none" || rootStyle.visibility === "hidden") return;
+    const rootRect = root.getBoundingClientRect();
+    if (!rootRect.width || !rootRect.height) return;
+    const rel = (rect) => ({
+      x: rect.left - containerRect.left,
+      y: rect.top - containerRect.top,
+      w: rect.width,
+      h: rect.height,
+    });
+    ctx.save();
+    // 背景與邊框：根元素與所有後代依 DOM 順序（父先於子）畫出圓角框
+    const elements = [root, ...Array.from(root.querySelectorAll("*"))];
+    for (const nodeEl of elements) {
+      const style = window.getComputedStyle(nodeEl);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const rect = rel(nodeEl.getBoundingClientRect());
+      if (!rect.w || !rect.h) continue;
+      const radius = parseFloat(style.borderTopLeftRadius) || 0;
+      const bg = style.backgroundColor || "";
+      if (bg && bg !== "transparent" && !/rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(bg)) {
+        ctx.fillStyle = bg;
+        traceSnapshotRoundRect(ctx, rect.x, rect.y, rect.w, rect.h, radius);
+        ctx.fill();
+      }
+      const borderW = parseFloat(style.borderTopWidth) || 0;
+      if (borderW > 0 && style.borderTopStyle !== "none" && style.borderTopStyle !== "hidden") {
+        ctx.strokeStyle = style.borderTopColor;
+        ctx.lineWidth = borderW;
+        ctx.setLineDash(style.borderTopStyle === "dashed" ? [3, 2] : []);
+        traceSnapshotRoundRect(
+          ctx,
+          rect.x + borderW / 2,
+          rect.y + borderW / 2,
+          Math.max(0, rect.w - borderW),
+          Math.max(0, rect.h - borderW),
+          Math.max(0, radius - borderW / 2)
+        );
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    // 文字：裁到根元素的範圍內（圖例的品名省略號等截斷效果才會跟畫面一致），依每個文字節點
+    // 的實際版位與父元素字體顏色逐段畫出；跨行折行的節點盡量以 caret 位置切出每行片段
+    const rootRel = rel(rootRect);
+    traceSnapshotRoundRect(
+      ctx,
+      rootRel.x,
+      rootRel.y,
+      rootRel.w,
+      rootRel.h,
+      parseFloat(rootStyle.borderTopLeftRadius) || 0
+    );
+    ctx.clip();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    let textNode = walker.nextNode();
+    while (textNode) {
+      const text = textNode.nodeValue || "";
+      if (text.trim()) {
+        const parentEl = textNode.parentElement;
+        const style = parentEl ? window.getComputedStyle(parentEl) : rootStyle;
+        const range = document.createRange();
+        range.selectNodeContents(textNode);
+        const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+        if (rects.length) {
+          let fragments = rects.map(() => text);
+          if (rects.length > 1) {
+            const clipped = rects.map((rect) => {
+              const midY = rect.top + rect.height / 2;
+              const start = snapshotCaretOffset(textNode, rect.left + 1, midY);
+              const end = snapshotCaretOffset(textNode, Math.max(rect.left + 1, rect.right - 1), midY);
+              return start == null || end == null || end < start ? null : text.slice(start, end);
+            });
+            fragments =
+              clipped.every((part) => part != null && part !== "")
+                ? clipped
+                : rects.map((_, idx) => (idx === 0 ? text : ""));
+          }
+          ctx.font = `${style.fontWeight || 400} ${style.fontSize || "13px"} ${style.fontFamily || "sans-serif"}`;
+          ctx.fillStyle = style.color || "#e5e7eb";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          // 父元素以省略號截斷（圖例品名）時，文字範圍會量到全文寬度，直接畫出會溢出蓋到後面的標籤；
+          // 改在父元素框內依可用寬度截字並補上省略號，和畫面一致
+          const parentRect = parentEl ? parentEl.getBoundingClientRect() : null;
+          const isEllipsis = !!(
+            parentRect &&
+            style.textOverflow === "ellipsis" &&
+            parentEl.scrollWidth > parentEl.clientWidth + 1
+          );
+          rects.forEach((rect, idx) => {
+            if (!fragments[idx]) return;
+            const drawY = rect.top - containerRect.top + rect.height / 2;
+            if (isEllipsis && idx === 0) {
+              const maxW = Math.max(0, parentRect.width - ctx.measureText("…").width);
+              let display = fragments[idx];
+              while (display && ctx.measureText(display).width > maxW) display = display.slice(0, -1);
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(
+                parentRect.left - containerRect.left,
+                parentRect.top - containerRect.top,
+                parentRect.width,
+                parentRect.height
+              );
+              ctx.clip();
+              ctx.fillText(`${display}…`, rect.left - containerRect.left, drawY);
+              ctx.restore();
+              return;
+            }
+            ctx.fillText(fragments[idx], rect.left - containerRect.left, drawY);
+          });
+        }
+        range.detach();
+      }
+      textNode = walker.nextNode();
+    }
+    ctx.restore();
+  }
+
+  // 圖表元件的浮水印是內嵌 SVG 不是 canvas，序列化後以圖片載入，畫在它在畫面上的圖層位置
+  // （z-index 3：圖表 canvas 之上、VAP 覆蓋層之下）；載入失敗就略過，不讓快照整張失敗
+  async function loadSnapshotSvgImages(containerRect, dpr) {
+    const loaded = [];
+    const svgs = Array.from(container.querySelectorAll(".tv-lightweight-charts svg"));
+    for (const svg of svgs) {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      let url = null;
+      try {
+        const clone = svg.cloneNode(true);
+        // 路徑填色用 CSS 變數（var(--fill) 等）定義在圖表注入的 style 裡，獨立載入 SVG 時會失效；
+        // 先替換成計算後的實際顏色再序列化
+        const origPaths = svg.querySelectorAll("path");
+        const clonePaths = clone.querySelectorAll("path");
+        origPaths.forEach((pathEl, idx) => {
+          const clonePath = clonePaths[idx];
+          if (clonePath) clonePath.setAttribute("fill", window.getComputedStyle(pathEl).fill);
+        });
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttribute("width", String(Math.max(1, Math.round(rect.width * dpr))));
+        clone.setAttribute("height", String(Math.max(1, Math.round(rect.height * dpr))));
+        const xml = new XMLSerializer().serializeToString(clone);
+        url = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }));
+        const img = new Image();
+        img.src = url;
+        if (typeof img.decode === "function") await img.decode();
+        else await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+        loaded.push({
+          img,
+          url,
+          x: rect.left - containerRect.left,
+          y: rect.top - containerRect.top,
+          w: rect.width,
+          h: rect.height,
+        });
+      } catch (_) {
+        if (url) URL.revokeObjectURL(url);
+      }
+    }
+    return loaded;
+  }
+
+  async function getSnapshotCanvas() {
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (!width || !height || !state.bars.length) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const snap = document.createElement("canvas");
+    snap.width = Math.max(1, Math.round(width * dpr));
+    snap.height = Math.max(1, Math.round(height * dpr));
+    const ctx = snap.getContext("2d");
+    if (!ctx) return null;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#0b0f17";
+    ctx.fillRect(0, 0, width, height);
+    const containerRect = container.getBoundingClientRect();
+    const layers = Array.from(container.querySelectorAll("canvas"))
+      .map((cv, index) => {
+        const rect = cv.getBoundingClientRect();
+        const z = parseInt(window.getComputedStyle(cv).zIndex, 10);
+        return {
+          cv,
+          index,
+          z: Number.isFinite(z) ? z : 0,
+          x: rect.left - containerRect.left,
+          y: rect.top - containerRect.top,
+          w: rect.width,
+          h: rect.height,
+        };
+      })
+      .filter((layer) => layer.w > 0 && layer.h > 0 && layer.cv.width > 0 && layer.cv.height > 0)
+      .sort((a, b) => a.z - b.z || a.index - b.index);
+    const svgImages = await loadSnapshotSvgImages(containerRect, dpr);
+    let svgDrawn = false;
+    const drawSvgImages = () => {
+      if (svgDrawn) return;
+      svgDrawn = true;
+      for (const svgImage of svgImages) {
+        try {
+          ctx.drawImage(svgImage.img, svgImage.x, svgImage.y, svgImage.w, svgImage.h);
+        } catch (_) {}
+        URL.revokeObjectURL(svgImage.url);
+      }
+    };
+    for (const layer of layers) {
+      if (layer.z >= 4) drawSvgImages();
+      try {
+        ctx.drawImage(layer.cv, layer.x, layer.y, layer.w, layer.h);
+      } catch (_) {}
+    }
+    drawSvgImages();
+    // 投資筆記圖示（星號與目前篇的圖示）是切換日期的導航輔助，不是分析內容，快照不要帶入
+    drawSnapshotDomOverlay(ctx, legendEl, containerRect);
+    drawSnapshotDomOverlay(ctx, readoutEl, containerRect);
+    drawSnapshotDomOverlay(ctx, statusEl, containerRect);
+    return snap;
+  }
+
   const resizeObserver = new ResizeObserver(() => {
     chart.applyOptions({
       width: container.clientWidth,
@@ -3076,6 +3323,18 @@ export function createNoteChart({
     },
     getAnnotationPills() {
       return annotationPills.map((pill) => ({ ...pill }));
+    },
+    getSnapshotCanvas,
+    async getSnapshotBlob(mimeType = "image/png") {
+      const canvas = await getSnapshotCanvas();
+      if (!canvas) return null;
+      return new Promise((resolve) => {
+        try {
+          canvas.toBlob((blob) => resolve(blob), mimeType);
+        } catch (_) {
+          resolve(null);
+        }
+      });
     },
     refreshNoteStars() {
       buildNoteStars();
