@@ -5,7 +5,7 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261224l";
+  const VERSION = "20261224m";
   const CHART_PREF_KEY = "vpa-note-chart";
   const MODE_PREF_KEY = "vpa-note-mode";
   const MOBILE_QUERY = "(max-width: 900px)";
@@ -15,6 +15,28 @@
   let date = (params.get("date") || "").trim();
   const market = params.get("market") === "US" ? "US" : "TW";
   const nameParam = (params.get("name") || "").trim().slice(0, 80);
+
+  // 主畫面開啟筆記時帶來的線圖週期與可見時間窗（tf / winFrom / winTo 及小數格位）：
+  // 筆記頁打開即還原成同一週期、同一段可見時間，方便直接接續分析。
+  const CHART_TFS = ["5m", "15m", "60m", "1d", "1w", "1mo"];
+  const chartTfParam = params.get("tf") || "";
+  function parseChartWindowParam() {
+    const from = Number(params.get("winFrom"));
+    const to = Number(params.get("winTo"));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || from <= 0) return null;
+    const frac = (key) => {
+      const v = Number(params.get(key));
+      // 格位小數在畫面邊界貼齊資料起訖時可超過 [-1, 1]（右側／左側空白都算格數），故只夾一個防呆範圍
+      return Number.isFinite(v) ? Math.max(-5000, Math.min(5000, v)) : 0;
+    };
+    return {
+      from: Math.round(from),
+      to: Math.round(to),
+      fromFrac: frac("winFromFrac"),
+      toFrac: frac("winToFrac"),
+    };
+  }
+  const initialChartWindow = parseChartWindowParam();
 
   const el = {
     symbol: document.getElementById("note-symbol"),
@@ -66,7 +88,7 @@
 
   let editorApi = null;
   let chartApi = null;
-  let chartInterval = "1d";
+  let chartInterval = CHART_TFS.includes(chartTfParam) ? chartTfParam : "1d";
   let chartLoading = false;
   let usingFallback = false;
   let data = null;
@@ -125,9 +147,12 @@
   function editorUrlFor(targetDate) {
     const name = (data && data.name) || el.name.textContent || "";
     const namePart = name ? `&name=${encodeURIComponent(name)}` : "";
+    const winPart = initialChartWindow
+      ? `&tf=${encodeURIComponent(chartInterval)}&winFrom=${initialChartWindow.from}&winTo=${initialChartWindow.to}&winFromFrac=${initialChartWindow.fromFrac}&winToFrac=${initialChartWindow.toFrac}`
+      : "";
     return `/note?symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(
       targetDate
-    )}&market=${encodeURIComponent(market)}${namePart}`;
+    )}&market=${encodeURIComponent(market)}${namePart}${winPart}`;
   }
 
   function formatBytes(bytes) {
@@ -1508,6 +1533,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
         onNoteStarSelect: (targetDate) => switchNoteDate(targetDate),
         onNoteContextMenu: (clientX, clientY, target) =>
           openNoteChartMenu(clientX, clientY, target),
+        initialWindow: initialChartWindow,
       });
       const collapsed = readPref(CHART_PREF_KEY) === "0";
       setChartCollapsed(collapsed && !isMobileLayout(), false);
@@ -1543,6 +1569,9 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
   }
 
   function setupChartControls() {
+    el.tfGroup.querySelectorAll("button[data-tf]").forEach((item) => {
+      item.classList.toggle("is-active", item.dataset.tf === chartInterval);
+    });
     el.chartToggle.addEventListener("click", toggleChart);
     el.chartTogglePane.addEventListener("click", closeChartOverlay);
     el.tfGroup.addEventListener("click", (event) => {

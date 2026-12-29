@@ -282,6 +282,29 @@ function compactVapBins() {
   return 40;
 }
 
+// 每頁載入根數；時間窗起點早於已載入範圍時以此根數往前補頁，直到涵蓋該時間窗。
+const CHART_PAGE_SIZE = 1200;
+
+// 可見時間窗正規化：{ from, to } 為起訖 K 棒時間（epoch 秒），
+// fromFrac / toFrac 為可見邏輯範圍小數格位（還原主畫面縮放位置用）。
+function normalizeViewWindow(win) {
+  if (!win) return null;
+  const from = Number(win.from);
+  const to = Number(win.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || from <= 0) return null;
+  const frac = (v) => {
+    const n = Number(v);
+    // 格位小數在畫面邊界貼齊資料起訖時可超過 [-1, 1]（右側／左側空白都算格數），故只夾一個防呆範圍
+    return Number.isFinite(n) ? Math.max(-5000, Math.min(5000, n)) : 0;
+  };
+  return {
+    from: Math.round(from),
+    to: Math.round(to),
+    fromFrac: frac(win.fromFrac),
+    toFrac: frac(win.toFrac),
+  };
+}
+
 export function createNoteChart({
   container,
   vapCanvas,
@@ -291,6 +314,7 @@ export function createNoteChart({
   starsEl,
   onNoteStarSelect,
   onNoteContextMenu,
+  initialWindow,
 }) {
   const vapCtx = vapCanvas.getContext("2d");
   const state = {
@@ -313,6 +337,7 @@ export function createNoteChart({
     selectedVapSeq: 0,
     selectedVapBinIdx: null,
     bandSelection: null,
+    viewWindow: normalizeViewWindow(initialWindow),
     notes: [],
     noteStarItems: [],
     noteStarRaf: null,
@@ -1860,7 +1885,55 @@ export function createNoteChart({
     scheduleVap();
   }
 
-  function setVisibleRangeForDate() {
+  function barIndexAtOrAfter(time) {
+    let lo = 0;
+    let hi = state.bars.length - 1;
+    let ans = state.bars.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (state.bars[mid].time >= time) {
+        ans = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return ans;
+  }
+
+  function barIndexAtOrBefore(time) {
+    let lo = 0;
+    let hi = state.bars.length - 1;
+    let ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (state.bars[mid].time <= time) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
+  // 目前畫面的可見時間窗（切週期或同步重新載入後沿用同一段時間）。
+  function captureVisibleWindow() {
+    if (!state.bars.length) return null;
+    const logical = chart.timeScale().getVisibleLogicalRange();
+    if (!logical || !(logical.to > logical.from)) return null;
+    const fromIdx = Math.max(0, Math.min(state.bars.length - 1, Math.floor(logical.from)));
+    const toIdx = Math.max(0, Math.min(state.bars.length - 1, Math.ceil(logical.to)));
+    if (toIdx <= fromIdx) return null;
+    return normalizeViewWindow({
+      from: state.bars[fromIdx].time,
+      to: state.bars[toIdx].time,
+      fromFrac: logical.from - fromIdx,
+      toFrac: logical.to - toIdx,
+    });
+  }
+
+  function setVisibleRangeForDate(requestedWindow) {
     const total = state.bars.length;
     if (!total) return;
     let targetIdx = -1;
@@ -1873,16 +1946,71 @@ export function createNoteChart({
       }
     }
     if (targetIdx < 0) targetIdx = total - 1;
-    const span = state.interval === "1w" || state.interval === "1mo" ? 90 : 130;
-    const from = Math.max(0, targetIdx - span);
-    const to = Math.min(total + 4, targetIdx + (targetIdx >= total - 1 ? 5 : 12));
-    chart.timeScale().setVisibleLogicalRange({ from, to });
+
+    // 有指定時間窗（主畫面帶來的可見範圍，或切週期時沿用的目前畫面）時，
+    // 先還原成同一段可見時間；套用後記下實際起訖 K 棒，供下次切週期沿用。
+    let appliedWindow = false;
+    const win = normalizeViewWindow(requestedWindow);
+    if (win) {
+      const fromIdx = barIndexAtOrAfter(win.from);
+      const toIdx = barIndexAtOrBefore(win.to);
+      if (toIdx > fromIdx) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: fromIdx + win.fromFrac,
+          to: toIdx + win.toFrac,
+        });
+        state.viewWindow = {
+          from: state.bars[fromIdx].time,
+          to: state.bars[toIdx].time,
+          fromFrac: win.fromFrac,
+          toFrac: win.toFrac,
+        };
+        appliedWindow = true;
+      }
+    }
+    if (!appliedWindow) {
+      const span = state.interval === "1w" || state.interval === "1mo" ? 90 : 130;
+      const from = Math.max(0, targetIdx - span);
+      const to = Math.min(total + 4, targetIdx + (targetIdx >= total - 1 ? 5 : 12));
+      chart.timeScale().setVisibleLogicalRange({ from, to });
+      const fromIdx = Math.max(0, Math.min(total - 1, Math.ceil(from)));
+      const toIdx = Math.max(fromIdx, Math.min(total - 1, Math.floor(to)));
+      state.viewWindow =
+        toIdx > fromIdx
+          ? { from: state.bars[fromIdx].time, to: state.bars[toIdx].time, fromFrac: 0, toFrac: 0 }
+          : null;
+    }
     state.focusBar = state.bars[targetIdx] || state.lastBar;
     updateLegend(state.focusBar);
   }
 
+  async function fetchBarsJson(requestSymbol, requestInterval, before) {
+    const beforePart = before != null ? `&before=${before}` : "";
+    const url = `/api/bars?symbol=${encodeURIComponent(
+      requestSymbol
+    )}&interval=${encodeURIComponent(requestInterval)}&limit=${CHART_PAGE_SIZE}${beforePart}`;
+    const resp = await fetch(url, { cache: "no-store" });
+    if (!resp.ok) {
+      let detail = resp.statusText;
+      try {
+        const body = await resp.json();
+        detail = body.detail || detail;
+      } catch (_) {}
+      throw new Error(detail);
+    }
+    return resp.json();
+  }
+
   async function load(symbol, interval = "1d", noteDate = "") {
     const seq = ++state.seq;
+    // 要還原的時間窗：優先目前畫面（切週期／同步時保留分析位置），
+    // 其次是上次套用的時間窗（首次載入時即主畫面帶來並寫入 state.viewWindow 的可見範圍）。
+    // 切換週期時舊週期的小數格位沒有意義，歸零只保留起訖時間。
+    const intervalChanged = interval !== state.interval;
+    let requestedWindow = normalizeViewWindow(captureVisibleWindow()) || normalizeViewWindow(state.viewWindow);
+    if (requestedWindow && intervalChanged && state.bars.length) {
+      requestedWindow = { ...requestedWindow, fromFrac: 0, toFrac: 0 };
+    }
     clearBarSelection(true);
     clearBandSelection(false);
     lastCrosshairPoint = null;
@@ -1894,21 +2022,7 @@ export function createNoteChart({
       statusEl.textContent = `載入 ${symbol} ${TF_LABELS[interval] || interval}…`;
     }
     try {
-      const resp = await fetch(
-        `/api/bars?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(
-          interval
-        )}&limit=1200`,
-        { cache: "no-store" }
-      );
-      if (!resp.ok) {
-        let detail = resp.statusText;
-        try {
-          const body = await resp.json();
-          detail = body.detail || detail;
-        } catch (_) {}
-        throw new Error(detail);
-      }
-      const data = await resp.json();
+      const data = await fetchBarsJson(symbol, interval, null);
       if (seq !== state.seq) return;
       state.symbol = data.symbol || symbol;
       state.name = data.name || "";
@@ -1917,6 +2031,31 @@ export function createNoteChart({
       state.bars = data.bars || [];
       if (Array.isArray(data.notes)) state.notes = data.notes;
       state.markers = data.vpa_markers || [];
+
+      // 時間窗起點早於已載入的最早 K 棒時往前補頁（最多 6 頁）直到涵蓋，
+      // 補不到（已是最早資料）就停在最早可用範圍，由套用時間窗時夾擠處理。
+      if (requestedWindow && state.bars.length && requestedWindow.from < state.bars[0].time) {
+        let pages = 0;
+        while (pages < 6 && state.bars.length && state.bars[0].time > requestedWindow.from) {
+          const before = state.bars[0].time;
+          let olderData;
+          try {
+            olderData = await fetchBarsJson(state.symbol, interval, before);
+          } catch (_) {
+            break;
+          }
+          if (seq !== state.seq) return;
+          const olderBars = (olderData.bars || []).filter((b) => b.time < before);
+          if (!olderBars.length) break;
+          state.bars = [...olderBars, ...state.bars];
+          state.markers = [...(olderData.vpa_markers || []), ...state.markers].sort(
+            (a, b) => a.time - b.time
+          );
+          pages += 1;
+          if (olderBars.length < CHART_PAGE_SIZE) break;
+        }
+      }
+
       state.barMap = new Map(state.bars.map((bar) => [bar.time, bar]));
       chart.applyOptions({
         timeScale: {
@@ -1924,7 +2063,7 @@ export function createNoteChart({
         },
       });
       applySeriesData();
-      setVisibleRangeForDate();
+      setVisibleRangeForDate(requestedWindow);
       if (readoutEl) readoutEl.classList.remove("hidden");
       return true;
     } catch (err) {

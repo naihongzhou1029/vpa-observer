@@ -2131,14 +2131,36 @@
     return dateStr;
   }
 
+  // 主畫面目前可見的時間窗（週期與可見起訖 K 棒的時間及小數格位），
+  // 開啟投資筆記時原樣帶到筆記頁右側線圖，讓筆記頁一打開就停在當下
+  // 分析的同一個時間範圍與 K 棒週期，而不是回到最近資料的置中視窗。
+  function captureVisibleWindowForNote() {
+    if (!state.bars.length) return null;
+    const logical = chart.timeScale().getVisibleLogicalRange();
+    if (!logical || !(logical.to > logical.from)) return null;
+    const fromIdx = Math.max(0, Math.min(state.bars.length - 1, Math.floor(logical.from)));
+    const toIdx = Math.max(0, Math.min(state.bars.length - 1, Math.ceil(logical.to)));
+    if (toIdx <= fromIdx) return null;
+    return {
+      from: state.bars[fromIdx].time,
+      to: state.bars[toIdx].time,
+      fromFrac: logical.from - fromIdx,
+      toFrac: logical.to - toIdx,
+    };
+  }
+
   function noteEditorUrl(symbol, date, market = state.market) {
     const namePart =
       state.name && state.name !== symbol
         ? `&name=${encodeURIComponent(state.name)}`
         : "";
+    const win = captureVisibleWindowForNote();
+    const winPart = win
+      ? `&tf=${encodeURIComponent(state.interval)}&winFrom=${win.from}&winTo=${win.to}&winFromFrac=${win.fromFrac.toFixed(4)}&winToFrac=${win.toFrac.toFixed(4)}`
+      : "";
     return `/note?symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(
       date
-    )}&market=${encodeURIComponent(market)}${namePart}`;
+    )}&market=${encodeURIComponent(market)}${namePart}${winPart}`;
   }
 
   function openInNewTab(url) {
