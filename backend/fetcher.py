@@ -37,6 +37,26 @@ TWII_INTRADAY_PROXY = "0050.TW"
 TWII_INTRADAY_INTERVALS = ("60m", "15m", "5m")
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 
+# Daily bars kept for weekly/monthly resampling; sized so a max-length US
+# index history on Yahoo (^GSPC reaches back to 1928, ~25k trading days) is
+# not truncated to the most recent ~12 years by the old 3000-bar cap.
+DAILY_RESAMPLE_LIMIT = 100_000
+
+
+def _full_period_for(symbol: str, interval: str) -> str:
+    """Return the full-sync Yahoo period for a symbol/interval.
+
+    US indices (symbols starting with '^' other than ^TWII) have far more
+    daily history than the default 5y window — ^SOX reaches 1994 and ^GSPC
+    1928 on Yahoo — so they fetch 'max'. ^TWII stays on the default window
+    because its daily amount backfill queries TWSE month by month, and a
+    max window would mean hundreds of requests on every full sync.
+    """
+    upper = symbol.upper()
+    if interval == "1d" and upper.startswith("^") and upper != TWII_SYMBOL:
+        return "max"
+    return PERIOD_CONFIG[interval]["full"]
+
 _TW_UNIVERSE_CACHE: list[dict[str, str]] = []
 _TW_UNIVERSE_CACHE_TS: float = 0.0
 _TW_UNIVERSE_CACHE_TTL = 12 * 3600
@@ -1046,7 +1066,11 @@ def fetch_and_store(
             recent_bars = db.get_bars(symbol, interval, limit=50)
             if recent_bars and all(b["volume"] <= 0 for b in recent_bars):
                 mode = "full"
-        period = PERIOD_CONFIG[interval][mode]
+        period = (
+            _full_period_for(symbol, interval)
+            if mode == "full"
+            else PERIOD_CONFIG[interval][mode]
+        )
         bars: list[dict[str, Any]] = []
 
         try:
@@ -1158,7 +1182,7 @@ def get_bars_for_chart(
 
     market = infer_market(symbol)
     if interval in ("1w", "1mo"):
-        daily_bars = db.get_bars(symbol, "1d", limit=3000)
+        daily_bars = db.get_bars(symbol, "1d", limit=DAILY_RESAMPLE_LIMIT)
         needs_proxy_upgrade = (
             _uses_volume_patch(symbol, "1d")
             and daily_bars
@@ -1166,9 +1190,9 @@ def get_bars_for_chart(
         )
         if not daily_bars or needs_proxy_upgrade:
             fetch_and_store(symbol, intervals=["1d"], full=True)
-            daily_bars = db.get_bars(symbol, "1d", limit=3000)
+            daily_bars = db.get_bars(symbol, "1d", limit=DAILY_RESAMPLE_LIMIT)
         if symbol == TWII_SYMBOL and _repair_twii_daily_amount():
-            daily_bars = db.get_bars(symbol, "1d", limit=3000)
+            daily_bars = db.get_bars(symbol, "1d", limit=DAILY_RESAMPLE_LIMIT)
         resampled = _resample_daily_bars(daily_bars, interval, market)
         if before_ts is not None:
             resampled = [b for b in resampled if int(b["ts"]) < before_ts]

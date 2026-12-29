@@ -17,6 +17,7 @@ const GRADE_LABELS = {
   high: "高量",
   normal: "均量",
   low: "縮量",
+  none: "無資料",
 };
 
 const TZ_BY_MARKET = { TW: "Asia/Taipei", US: "America/New_York" };
@@ -127,8 +128,14 @@ function formatPrice(val) {
   return val >= 100 ? val.toFixed(2) : val.toFixed(3).replace(/0$/, "");
 }
 
+// 無量能資料的 K 棒（例如指數代理量能開始前的年份）：後端給
+// volume_grade "none" 與 metric_available false，不得顯示成 0 量或 1.0x。
+function isMetricMissing(bar) {
+  return !!bar && (bar.volume_grade === "none" || bar.metric_available === false);
+}
+
 function getBarBaseVolume(bar) {
-  if (!bar) return null;
+  if (!bar || isMetricMissing(bar)) return null;
   if (bar.metric_ma20 != null && Number.isFinite(bar.metric_ma20)) return bar.metric_ma20;
   if (bar.vol_ma20 != null && Number.isFinite(bar.vol_ma20)) return bar.vol_ma20;
   const ratio =
@@ -145,6 +152,21 @@ function volumeColorForBar(bar) {
   if (bar.volume_grade === "high") return "#f59e0b";
   if (bar.volume_grade === "normal") return "rgba(56, 189, 248, 0.72)";
   return "rgba(92, 107, 127, 0.45)";
+}
+
+// 價位量能源進帳段使用打亮的量能等級色，量柱其餘部分使用同色系低透明度底色；
+// 段落只表示量能等級與進帳高度，不再以當根 K 棒最終漲跌替整段染色
+function volumeGradeColors(bar) {
+  if (bar && bar.volume_grade === "ultra_high") {
+    return { bright: "#e040fb", dim: "rgba(224, 64, 251, 0.35)" };
+  }
+  if (bar && bar.volume_grade === "high") {
+    return { bright: "#f59e0b", dim: "rgba(245, 158, 11, 0.38)" };
+  }
+  if (bar && bar.volume_grade === "normal") {
+    return { bright: "rgba(56, 189, 248, 0.96)", dim: "rgba(56, 189, 248, 0.38)" };
+  }
+  return { bright: "rgba(148, 163, 184, 0.92)", dim: "rgba(92, 107, 127, 0.3)" };
 }
 
 function markerStyleForSignal(signal) {
@@ -290,6 +312,7 @@ export function createNoteChart({
     selectedVapLoading: false,
     selectedVapSeq: 0,
     selectedVapBinIdx: null,
+    bandSelection: null,
     notes: [],
     noteStarItems: [],
     noteStarRaf: null,
@@ -358,6 +381,481 @@ export function createNoteChart({
   function scheduleVap() {
     if (vapRaf) cancelAnimationFrame(vapRaf);
     vapRaf = requestAnimationFrame(drawVap);
+  }
+
+  // ---------------- 價位量能源：價位帶選取、貢獻帳本與量區標註 ----------------
+  // 與主看盤頁同一套手勢與標註，僅把量值來源改走筆記頁的單位與尺寸。
+  let lastVapContext = null;
+
+  // 最大單日旗標懸停狀態：游標移進旗標熱區時展開顯示該日實際貢獻金額，移開即收回
+  const bandFlagHover = { rect: null, time: null, hovered: false };
+  function updateBandFlagHover(point) {
+    const r = bandFlagHover.rect;
+    const inside = !!(
+      point &&
+      r &&
+      state.bandSelection &&
+      point.x >= r.x &&
+      point.x <= r.x + r.w &&
+      point.y >= r.y &&
+      point.y <= r.y + r.h
+    );
+    if (inside === bandFlagHover.hovered) return;
+    bandFlagHover.hovered = inside;
+    scheduleVap();
+  }
+
+  function getVapStripMetrics(width) {
+    const priceScaleWidth = chart.priceScale("right").width() || 60;
+    const plotRight = Math.max(100, width - priceScaleWidth);
+    const compact = width <= 620;
+    const maxBarWidth = Math.min(compact ? 110 : 170, plotRight * 0.24);
+    return { priceScaleWidth, plotRight, compact, maxBarWidth, stripLeft: plotRight - maxBarWidth };
+  }
+
+  function snapPriceToBinEdges(price, bins) {
+    if (!bins || !bins.length || !Number.isFinite(price)) return price;
+    let best = bins[0].low;
+    let bestDist = Math.abs(price - best);
+    for (const bin of bins) {
+      const d = Math.abs(price - bin.high);
+      if (d < bestDist) {
+        bestDist = d;
+        best = bin.high;
+      }
+    }
+    return best;
+  }
+
+  function clearBandSelection(redraw = true) {
+    if (!state.bandSelection) return;
+    state.bandSelection = null;
+    if (redraw) scheduleVap();
+  }
+
+  function computeBandLedger(visibleBars, vap, bandLow, bandHigh) {
+    const entries = [];
+    let total = 0;
+    if (!vap || !vap.bins || !vap.bins.length || !(bandHigh > bandLow)) {
+      return { entries, total, buyVol: 0, buyShare: 0, maxPos: -1, maxShare: 0 };
+    }
+    const numBins = vap.bins.length;
+    const minPrice = vap.bins[0].low;
+    const binSize = vap.bins[0].high - vap.bins[0].low;
+    if (!(binSize > 0)) {
+      return { entries, total, buyVol: 0, buyShare: 0, maxPos: -1, maxShare: 0 };
+    }
+    for (let pos = 0; pos < visibleBars.length; pos++) {
+      const b = visibleBars[pos];
+      const metricValue = getBarMetricValue(b, state.volumeMetric);
+      let contrib = 0;
+      if (metricValue > 0 && b.high >= bandLow && b.low <= bandHigh) {
+        const startBin = Math.max(0, Math.min(numBins - 1, Math.floor((b.low - minPrice) / binSize)));
+        const endBin = Math.max(0, Math.min(numBins - 1, Math.floor((b.high - minPrice) / binSize)));
+        const typical = (b.high + b.low + b.close) / 3;
+        let weightSum = 0;
+        const weights = [];
+        for (let i = startBin; i <= endBin; i++) {
+          const dist = Math.abs(vap.bins[i].mid - typical);
+          const span = Math.max(b.high - b.low, binSize);
+          const w = Math.max(0.15, 1.0 - dist / (span + binSize));
+          weights.push(w);
+          weightSum += w;
+        }
+        if (weightSum > 0) {
+          for (let idx = 0, i = startBin; i <= endBin; i++, idx++) {
+            const overlap = Math.min(vap.bins[i].high, bandHigh) - Math.max(vap.bins[i].low, bandLow);
+            if (overlap <= 0) continue;
+            const alloc = metricValue * (weights[idx] / weightSum);
+            contrib += alloc * Math.min(1, overlap / binSize);
+          }
+        }
+      }
+      if (!(contrib > 1e-9)) contrib = 0;
+      entries.push({ pos, time: b.time, contrib, isUp: b.close >= b.open, volume: metricValue });
+      total += contrib;
+    }
+
+    let maxPos = -1;
+    let maxContrib = 0;
+    let buyVol = 0;
+    for (const e of entries) {
+      if (e.isUp) buyVol += e.contrib;
+      if (e.contrib > maxContrib) {
+        maxContrib = e.contrib;
+        maxPos = e.pos;
+      }
+    }
+    return {
+      entries,
+      total,
+      buyVol,
+      buyShare: total > 0 ? buyVol / total : 0,
+      maxPos,
+      maxShare: total > 0 ? maxContrib / total : 0,
+    };
+  }
+
+  function getVolumePaneMetrics(height) {
+    const timeScaleApi = chart.timeScale();
+    const timeH = typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+    const plotH = Math.max(0, height - timeH);
+    const paneTop = plotH * 0.78;
+    const y0 = volumeSeries.priceToCoordinate(0);
+    const baseline = (y0 != null && Number.isFinite(y0) ? y0 : plotH) - 2;
+    const topLimit = paneTop + 4;
+    return { paneTop, baseline, topLimit, plotH };
+  }
+
+  // 沒有量能資料的區段在圖上直接標示：交界處畫青色虛線，區段內在量區空白處
+  // 放大字「（無資料）」，讓「價格有資料、量能沒資料」一眼可見，不必 hover。
+  function drawMetricMissingOverlay(ctx, width, height) {
+    const bars = state.bars;
+    if (!bars.length) return;
+    const timeScaleApi = chart.timeScale();
+    const timeH =
+      typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+    const plotBottom = timeH > 0 ? height - timeH : height;
+    const { plotRight } = getVapStripMetrics(width);
+    const { paneTop, baseline } = getVolumePaneMetrics(height);
+    const labelY = paneTop + Math.max(0, baseline - paneTop) * 0.45;
+
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    let segStart = -1;
+    for (let i = 0; i <= bars.length; i++) {
+      const missing = i < bars.length && isMetricMissing(bars[i]);
+      if (missing && segStart < 0) segStart = i;
+      if (!missing && segStart >= 0) {
+        const boundaryX =
+          i < bars.length ? timeScaleApi.timeToCoordinate(bars[i].time) : null;
+        const startX = timeScaleApi.timeToCoordinate(bars[segStart].time);
+        const endX =
+          boundaryX != null
+            ? boundaryX
+            : timeScaleApi.timeToCoordinate(bars[i - 1].time);
+        if (startX != null && endX != null) {
+          const visLeft = Math.max(0, startX);
+          const visRight = Math.min(plotRight, endX);
+          if (
+            boundaryX != null &&
+            Number.isFinite(boundaryX) &&
+            boundaryX >= 0 &&
+            boundaryX <= plotRight
+          ) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(45, 212, 191, 0.65)";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([6, 5]);
+            ctx.beginPath();
+            ctx.moveTo(boundaryX, 0);
+            ctx.lineTo(boundaryX, plotBottom);
+            ctx.stroke();
+            ctx.restore();
+          }
+          if (visRight - visLeft >= 110) {
+            const fontPx = Math.max(
+              13,
+              Math.min(28, width * 0.018, (visRight - visLeft) / 5.5)
+            );
+            ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
+            ctx.fillStyle = "rgba(45, 212, 191, 0.85)";
+            ctx.fillText("（無資料）", (visLeft + visRight) / 2, labelY);
+          }
+        }
+        segStart = -1;
+      }
+    }
+    ctx.restore();
+  }
+
+  // 價位帶標註字級與筆記頁 POC 標籤同級（桌面 13.2px），窄螢幕收斂至 12px
+  function bandLabelFontPx() {
+    return container.clientWidth <= 620 || window.innerHeight <= 500 ? 12 : 13.2;
+  }
+
+  function drawBandLabelPill(ctx, text, cx, cy, placed, alignCenter = true) {
+    ctx.save();
+    const fontPx = bandLabelFontPx();
+    ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
+    const tw = ctx.measureText(text).width;
+    const w = tw + 16;
+    const h = fontPx + 8;
+    let x = alignCenter ? cx - w / 2 : cx;
+    const maxX = Math.max(4, getVapStripMetrics(container.clientWidth).plotRight - w - 4);
+    x = Math.max(4, Math.min(x, maxX));
+    let y = Math.max(2, cy - h / 2);
+    const rect = { x, y, w, h };
+    for (const r of placed) {
+      if (x < r.x + r.w + 4 && x + w + 4 > r.x && y < r.y + r.h + 4 && y + h + 4 > r.y) {
+        ctx.restore();
+        return false;
+      }
+    }
+    placed.push(rect);
+    ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#e2e8f0";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x + 8, y + h / 2 + 0.5);
+    ctx.restore();
+    return true;
+  }
+
+  function drawBandPriceHighlight(ctx, band, plotRight, total, buyShare) {
+    const yTopRaw = candleSeries.priceToCoordinate(band.high);
+    const yBotRaw = candleSeries.priceToCoordinate(band.low);
+    if (yTopRaw == null && yBotRaw == null) return;
+    const { plotH, paneTop } = getVolumePaneMetrics(container.clientHeight);
+    const yTop = yTopRaw == null ? 0 : Math.max(0, Math.min(plotH, yTopRaw));
+    const yBot = yBotRaw == null ? plotH : Math.max(0, Math.min(plotH, yBotRaw));
+    ctx.save();
+    ctx.fillStyle = "rgba(56, 189, 248, 0.08)";
+    ctx.fillRect(0, yTop, plotRight, Math.max(0, yBot - yTop));
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+    ctx.lineWidth = 1.5;
+    for (const y of [yTop, yBot]) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(plotRight, y);
+      ctx.stroke();
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") ctx.roundRect(plotRight - 17, y - 2.5, 14, 5, 2.5);
+      else ctx.rect(plotRight - 17, y - 2.5, 14, 5);
+      ctx.fill();
+    }
+    const fontPx = bandLabelFontPx();
+    ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
+    ctx.fillStyle = "#7dd3fc";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(
+      formatPrice(band.high),
+      plotRight - 8,
+      yTop < fontPx + 4 ? yTop + fontPx + 2 : yTop - 6
+    );
+    ctx.fillText(
+      formatPrice(band.low),
+      plotRight - 8,
+      yBot > plotH - 10 ? yBot - 6 : yBot + fontPx + 2
+    );
+    // 總量與買盤佔比直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）
+    if (total != null && Number.isFinite(total)) {
+      const buyPct =
+        total > 0 && buyShare != null && Number.isFinite(buyShare)
+          ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
+          : null;
+      const label =
+        buyPct == null
+          ? `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}`
+          : `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}（買 ${buyPct}%）`;
+      const tw = ctx.measureText(label).width;
+      const w = tw + 16;
+      const h = fontPx + 8;
+      const x = Math.max(4, plotRight - w - 8);
+      let y = yBot + fontPx + 8;
+      if (y + h > paneTop - 2) y = Math.max(2, yBot - h - 4);
+      ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 6);
+      else ctx.rect(x, y, w, h);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#e2e8f0";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, x + 8, y + h / 2 + 0.5);
+    }
+    ctx.restore();
+  }
+
+  function drawBandVolumeOverlay(ctx, opts) {
+    const { ledger, visibleBars, height, plotRight, palette } = opts;
+    const pane = getVolumePaneMetrics(height);
+    const timeScaleApi = chart.timeScale();
+    const xs = [];
+    for (const bar of visibleBars) {
+      const x = timeScaleApi.timeToCoordinate(bar.time);
+      xs.push(x != null && Number.isFinite(x) ? x : null);
+    }
+    let spacing = 8;
+    for (let i = 1; i < xs.length; i++) {
+      if (xs[i] != null && xs[i - 1] != null && xs[i] > xs[i - 1]) {
+        spacing = xs[i] - xs[i - 1];
+        break;
+      }
+    }
+    const fallbackSpacing = (timeScaleApi.options && timeScaleApi.options().barSpacing) || spacing;
+    if (!(spacing > 0)) spacing = fallbackSpacing || 8;
+    const bodyW = Math.max(1, spacing * 0.65);
+    // 進帳段直接以估算高度畫到量柱本體的對應位置，不再設高度上限：
+    // 段落以量能等級色亮暗兩階呈現，進帳比例由亮暗界線表達，畫滿整根即代表
+    // 估算進帳接近該日全量，強制缺一截反而像繪圖誤差
+    const segTopY = (contrib) => volumeSeries.priceToCoordinate(contrib);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, pane.paneTop, plotRight, Math.max(0, pane.baseline - pane.paneTop + 4));
+    ctx.clip();
+
+    // 非進帳量柱由主圖遮罩壓暗；進帳量柱整根以同色系低透明度底色重畫，再由底部疊上打亮的量能等級色進帳段
+    for (let i = 0; i < ledger.entries.length; i++) {
+      const e = ledger.entries[i];
+      const x = xs[i];
+      if (x == null) continue;
+      const yBarTop = volumeSeries.priceToCoordinate(e.volume);
+      if (e.contrib > 0) {
+        const ySegTop = segTopY(e.contrib);
+        if (ySegTop == null) continue;
+        const grade = volumeGradeColors(visibleBars[i]);
+        if (yBarTop != null && visibleBars[i]) {
+          ctx.fillStyle = grade.dim;
+          ctx.fillRect(x - bodyW / 2, yBarTop, bodyW, Math.max(1, pane.baseline - yBarTop));
+        }
+        ctx.fillStyle = grade.bright;
+        ctx.fillRect(x - bodyW / 2, ySegTop, bodyW, Math.max(1, pane.baseline - ySegTop));
+      }
+    }
+
+    // 虛線框：連續進帳組合併，K 棒過窄省略
+    if (ledger.entries.length && bodyW >= 5) {
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.95)";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 3]);
+      let runStart = -1;
+      const flushRun = (runEnd) => {
+        if (runStart === -1 || runEnd < runStart) return;
+        const xL = xs[runStart];
+        const xR = xs[runEnd];
+        if (xL == null || xR == null) return;
+        let yMin = Infinity;
+        for (let i = runStart; i <= runEnd; i++) {
+          const yT = segTopY(ledger.entries[i].contrib);
+          if (yT != null && yT < yMin) yMin = yT;
+        }
+        if (!Number.isFinite(yMin)) return;
+        ctx.strokeRect(xL - bodyW / 2 - 2, yMin - 2, xR - xL + bodyW + 4, pane.baseline - yMin + 4);
+      };
+      for (let i = 0; i < ledger.entries.length; i++) {
+        if (ledger.entries[i].contrib > 0) {
+          if (runStart === -1) runStart = i;
+        } else {
+          flushRun(i - 1);
+          runStart = -1;
+        }
+      }
+      flushRun(ledger.entries.length - 1);
+      ctx.setLineDash([]);
+    }
+
+    // 標註：只剩最大單日旗標；首次進帳與存錢日數不再標文字，改由進帳虛線框本身表示。
+    if (ledger.total > 0) {
+      const placed = [];
+      if (ledger.maxPos !== -1 && xs[ledger.maxPos] != null) {
+        const me = ledger.entries[ledger.maxPos];
+        const segTopYValue = segTopY(me.contrib);
+        const barTopY =
+          segTopYValue != null && Number.isFinite(segTopYValue)
+            ? segTopYValue
+            : pane.baseline;
+        let flagRect = null;
+        const shareText = `⛳️${Math.round(ledger.maxShare * 100)}%`;
+        const isFlagHovered =
+          bandFlagHover.hovered && bandFlagHover.time === me.time;
+        const flagLabel = isFlagHovered
+          ? `${shareText} · ${formatMetricValue(me.contrib, state.volumeMetric, state.symbol)}`
+          : shareText;
+        // 旗標橫向錯位到量柱旁邊（預設靠右、靠右緣放不下改靠左），避免藥丸居中壓住該量柱頂端；
+        // 仍在量區頂端列，虛線改連柱頂到藥丸下緣最近角
+        const flagBarX = xs[me.pos];
+        ctx.save();
+        ctx.font = `600 ${bandLabelFontPx()}px -apple-system, sans-serif`;
+        const flagW = ctx.measureText(flagLabel).width + 16;
+        ctx.restore();
+        const flagOffset = flagW / 2 + bodyW / 2 + 10;
+        let flagCx = flagBarX + flagOffset;
+        if (flagCx + flagW / 2 > plotRight - 4) {
+          flagCx = flagBarX - flagOffset;
+        }
+        if (drawBandLabelPill(ctx, flagLabel, flagCx, pane.paneTop + 13, placed)) {
+          flagRect = placed[placed.length - 1];
+          bandFlagHover.rect = { ...flagRect };
+          bandFlagHover.time = me.time;
+        } else {
+          bandFlagHover.rect = null;
+          bandFlagHover.time = null;
+          bandFlagHover.hovered = false;
+        }
+        if (flagRect) {
+          const yEnd = flagRect.y + flagRect.h;
+          const anchorX = Math.max(
+            flagRect.x,
+            Math.min(flagBarX, flagRect.x + flagRect.w)
+          );
+          if (Math.hypot(anchorX - flagBarX, barTopY - yEnd) > 6) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(248, 250, 252, 0.9)";
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(flagBarX, barTopY);
+            ctx.lineTo(anchorX, yEnd);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    ctx.restore();
+
+    // 進帳日 K 棒重畫在遮罩之上，保留 K 棒本身的漲跌色；量區進帳段改用量能等級色，不再跟隨當日漲跌
+    if (ledger.total > 0) {
+      let candleBodyW = Math.floor(spacing * 0.8);
+      if (candleBodyW > 1 && candleBodyW % 2 === 0) candleBodyW -= 1;
+      candleBodyW = Math.max(1, candleBodyW);
+      ctx.save();
+      for (let i = 0; i < ledger.entries.length; i++) {
+        const e = ledger.entries[i];
+        if (!(e.contrib > 0)) continue;
+        const x = xs[i];
+        const bar = visibleBars[i];
+        if (x == null || !bar) continue;
+        const yHigh = candleSeries.priceToCoordinate(bar.high);
+        const yLow = candleSeries.priceToCoordinate(bar.low);
+        const yOpen = candleSeries.priceToCoordinate(bar.open);
+        const yClose = candleSeries.priceToCoordinate(bar.close);
+        if (yHigh == null || yLow == null || yOpen == null || yClose == null) continue;
+        const color = e.isUp ? palette.up : palette.down;
+        const xCenter = Math.round(x) + 0.5;
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(xCenter, yHigh);
+        ctx.lineTo(xCenter, yLow);
+        ctx.stroke();
+        ctx.fillRect(
+          Math.round(xCenter - candleBodyW / 2) - 0.5,
+          Math.min(yOpen, yClose),
+          candleBodyW,
+          Math.max(1, Math.abs(yClose - yOpen))
+        );
+      }
+      ctx.restore();
+    }
   }
 
   // ---------------- 投資筆記圖示：與主看盤頁相同，點擊後在左側切換筆記 ----------------
@@ -626,6 +1124,7 @@ export function createNoteChart({
       clearBarSelection(true);
       return;
     }
+    state.bandSelection = null;
     state.selectedBarTime = bar.time;
     updateLegend(bar);
     requestSelectedBarVap(bar);
@@ -1114,6 +1613,8 @@ export function createNoteChart({
     if (toIdx < fromIdx) return;
 
     const visibleBars = state.bars.slice(fromIdx, toIdx + 1);
+    // 無資料標示先畫，之後就算可視區間全落在無量能段也不會漏標
+    drawMetricMissingOverlay(vapCtx, width, height);
     const vap = computeVisibleVap(visibleBars, compactVapBins(), state.volumeMetric);
     const selBar =
       state.selectedBarTime != null ? state.barMap.get(state.selectedBarTime) : null;
@@ -1122,10 +1623,34 @@ export function createNoteChart({
       return;
     }
 
-    const priceScaleWidth = chart.priceScale("right").width() || 60;
-    const plotRight = Math.max(100, width - priceScaleWidth);
-    const compact = width <= 620;
-    const maxBarWidth = Math.min(compact ? 110 : 170, plotRight * 0.24);
+    const { priceScaleWidth, plotRight, compact, maxBarWidth, stripLeft } =
+      getVapStripMetrics(width);
+    const bandLedger =
+      state.bandSelection && vap
+        ? computeBandLedger(visibleBars, vap, state.bandSelection.low, state.bandSelection.high)
+        : null;
+    lastVapContext = {
+      vap,
+      fromIdx,
+      toIdx,
+      width,
+      height,
+      plotRight,
+      maxBarWidth,
+      compactVap: compact,
+      stripLeft,
+    };
+
+    // 價位帶模式：先比照單根分價量選取壓一層半透明黑遮罩，VAP、價位帶標示與進帳量柱隨後逐一重畫在遮罩之上（座標軸不受影響）
+    if (bandLedger && state.bandSelection && !selBar) {
+      const timeScaleApi = chart.timeScale();
+      const timeScaleHeight = typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+      const plotBottom = timeScaleHeight > 0 ? height - timeScaleHeight : height;
+      vapCtx.save();
+      vapCtx.fillStyle = "rgba(2, 6, 14, 0.64)";
+      vapCtx.fillRect(0, 0, plotRight, plotBottom);
+      vapCtx.restore();
+    }
 
     if (vap) {
       for (const bin of vap.bins) {
@@ -1137,12 +1662,21 @@ export function createNoteChart({
         const barH = Math.max(1.2, Math.abs(yBot - yTop) - 1);
         const totalW = (bin.totalVol / vap.maxBinVol) * maxBarWidth;
         const upW = (bin.upVol / bin.totalVol) * totalW;
+        if (bandLedger && state.bandSelection) {
+          const inBand =
+            bin.high > state.bandSelection.low && bin.low < state.bandSelection.high;
+          vapCtx.globalAlpha = inBand ? 1 : 0.35;
+        } else {
+          vapCtx.globalAlpha = 1;
+        }
 
         vapCtx.fillStyle = PALETTE.upVap;
         vapCtx.fillRect(plotRight - upW, topPx, upW, barH);
         vapCtx.fillStyle = PALETTE.downVap;
         vapCtx.fillRect(plotRight - totalW, topPx, totalW - upW, barH);
       }
+
+      vapCtx.globalAlpha = 1;
 
       const yVah = candleSeries.priceToCoordinate(vap.vahPrice);
       const yVal = candleSeries.priceToCoordinate(vap.valPrice);
@@ -1173,6 +1707,17 @@ export function createNoteChart({
         vapCtx.fillText(`POC ${formatPrice(vap.pocPrice)}`, plotRight - 8, yPoc - 5);
       }
       vapCtx.restore();
+    }
+
+    if (bandLedger && state.bandSelection) {
+      drawBandPriceHighlight(vapCtx, state.bandSelection, plotRight, bandLedger.total, bandLedger.buyShare);
+      drawBandVolumeOverlay(vapCtx, {
+        ledger: bandLedger,
+        visibleBars,
+        height,
+        plotRight,
+        palette: PALETTE,
+      });
     }
 
     if (selBar) {
@@ -1254,9 +1799,11 @@ export function createNoteChart({
         <span style="color:${color}">${change >= 0 ? "+" : ""}${change.toFixed(2)}%</span>
       </div>
       <div class="nc-legend-vol">
-        <span>量 <b>${formatMetricValue(getBarMetricValue(bar, state.volumeMetric), state.volumeMetric, state.symbol)}</b></span>
+        ${isMetricMissing(bar)
+          ? `<span>量 <b>無資料</b></span><span class="nc-dim">20MA --</span><span>量比 <b>無資料</b></span>`
+          : `<span>量 <b>${formatMetricValue(getBarMetricValue(bar, state.volumeMetric), state.volumeMetric, state.symbol)}</b></span>
         <span class="nc-dim">20MA ${baseVol != null ? formatMetricValue(baseVol, state.volumeMetric, state.symbol) : "--"}</span>
-        <span>量比 <b>${Number(bar.vol_ratio || 0).toFixed(2)}x</b></span>
+        <span>量比 <b>${Number(bar.vol_ratio || 0).toFixed(2)}x</b></span>`}
         <span class="nc-dim">幅比 ${Number(moveRatio).toFixed(2)}x</span>
         <span class="nc-grade ${escapeHtml(bar.volume_grade || "")}">${escapeHtml(
           gradeText
@@ -1337,6 +1884,7 @@ export function createNoteChart({
   async function load(symbol, interval = "1d", noteDate = "") {
     const seq = ++state.seq;
     clearBarSelection(true);
+    clearBandSelection(false);
     lastCrosshairPoint = null;
     state.interval = interval;
     state.noteDate = noteDate;
@@ -1414,6 +1962,7 @@ export function createNoteChart({
       state.selectedVapBinIdx = null;
     }
     lastCrosshairPoint = nextPoint;
+    updateBandFlagHover(nextPoint);
     if (state.selectedBarTime != null) scheduleVap();
     if (!hasCrosshair) {
       updateLegend(legendDefaultBar());
@@ -1489,8 +2038,345 @@ export function createNoteChart({
   window.addEventListener("pointerup", (event) => endChartPointer(event, false));
   window.addEventListener("pointercancel", (event) => endChartPointer(event, true));
 
+  // ---------------- 價格帶選取手勢（僅點在 VAP 量條本身時攔截，捕獲階段） ----------------
+  let bandDrag = null;
+  let lastBandTap = null;
+
+  function isCoarsePointer() {
+    return (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches
+    );
+  }
+
+  function isChartTapExcluded(target) {
+    return !!(target && target.closest && target.closest(".note-chart-star"));
+  }
+
+  function getBandContext() {
+    const width = container.clientWidth;
+    if (lastVapContext && lastVapContext.vap && lastVapContext.width === width) {
+      return lastVapContext;
+    }
+    const logicalRange = chart.timeScale().getVisibleLogicalRange();
+    if (!logicalRange || !state.bars.length) return null;
+    const fromIdx = Math.max(0, Math.floor(logicalRange.from));
+    const toIdx = Math.min(state.bars.length - 1, Math.ceil(logicalRange.to));
+    if (toIdx < fromIdx) return null;
+    const visibleBars = state.bars.slice(fromIdx, toIdx + 1);
+    const vap = computeVisibleVap(visibleBars, compactVapBins(), state.volumeMetric);
+    if (!vap) return null;
+    const metrics = getVapStripMetrics(width);
+    return {
+      vap,
+      fromIdx,
+      toIdx,
+      width,
+      height: container.clientHeight,
+      plotRight: metrics.plotRight,
+      maxBarWidth: metrics.maxBarWidth,
+      compactVap: metrics.compact,
+      stripLeft: metrics.stripLeft,
+    };
+  }
+
+  function bandPointFromEvent(event) {
+    const rect = container.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  function bandPlotHeight() {
+    const ts = chart.timeScale();
+    const timeH = typeof ts.height === "function" ? ts.height() : 0;
+    return Math.max(0, container.clientHeight - timeH);
+  }
+
+  function bandPriceAtY(y, ctx) {
+    const p = candleSeries.coordinateToPrice(y);
+    if (p != null && Number.isFinite(p)) return p;
+    if (!ctx || !ctx.vap || !ctx.vap.bins.length) return null;
+    return y < 0 ? ctx.vap.bins[ctx.vap.bins.length - 1].high : ctx.vap.bins[0].low;
+  }
+
+  function resolveBandPrice(price, altKey, ctx) {
+    if (price == null || !Number.isFinite(price)) return null;
+    if (altKey || !ctx || !ctx.vap) return price;
+    return snapPriceToBinEdges(price, ctx.vap.bins);
+  }
+
+  function bandBinSize(ctx) {
+    if (!ctx || !ctx.vap || !ctx.vap.bins.length) return 0;
+    return ctx.vap.bins[0].high - ctx.vap.bins[0].low;
+  }
+
+  function vapBinAtPrice(price, ctx) {
+    if (!ctx || !ctx.vap || !ctx.vap.bins || !ctx.vap.bins.length) return null;
+    if (price == null || !Number.isFinite(price)) return null;
+    const bins = ctx.vap.bins;
+    const found = bins.find((b) => price >= b.low && price < b.high);
+    if (found) return found;
+    if (price < bins[0].low) return bins[0];
+    return bins[bins.length - 1];
+  }
+
+  function vapBarLeft(bin, ctx) {
+    if (!bin || !ctx || !ctx.vap || !(ctx.vap.maxBinVol > 0) || !(bin.totalVol > 0)) return null;
+    const totalW = (bin.totalVol / ctx.vap.maxBinVol) * ctx.maxBarWidth;
+    if (!(totalW > 0)) return null;
+    return ctx.plotRight - totalW;
+  }
+
+  function isPointOnVapBinBar(pt, ctx, price, tolX) {
+    const left = vapBarLeft(vapBinAtPrice(price, ctx), ctx);
+    return left != null && pt.x >= left - tolX && pt.x <= ctx.plotRight;
+  }
+
+  function vapBarLeftNearPrice(price, ctx) {
+    const binSize = bandBinSize(ctx);
+    const eps = binSize > 0 ? binSize * 0.01 : 1e-9;
+    const candidates = [vapBinAtPrice(price - eps, ctx), vapBinAtPrice(price + eps, ctx)];
+    let left = null;
+    for (const bin of candidates) {
+      const bLeft = vapBarLeft(bin, ctx);
+      if (bLeft != null && (left == null || bLeft < left)) left = bLeft;
+    }
+    return left;
+  }
+
+  function isPointOnBandBars(pt, ctx, band, tolX) {
+    if (!ctx || !ctx.vap || !ctx.vap.bins) return false;
+    let left = null;
+    for (const bin of ctx.vap.bins) {
+      if (!(bin.high > band.low && bin.low < band.high)) continue;
+      const bLeft = vapBarLeft(bin, ctx);
+      if (bLeft != null && (left == null || bLeft < left)) left = bLeft;
+    }
+    return left != null && pt.x >= left - tolX && pt.x <= ctx.plotRight;
+  }
+
+  function restoreChartDragOptions() {
+    chart.applyOptions({
+      handleScroll: { pressedMouseMove: true },
+      handleScale: { pressedMouseMove: true },
+    });
+    container.style.cursor = "";
+  }
+
+  function cancelBandDrag() {
+    if (!bandDrag) return;
+    state.bandSelection = bandDrag.orig;
+    bandDrag = null;
+    restoreChartDragOptions();
+    scheduleVap();
+  }
+
+  container.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (isChartTapExcluded(event.target)) return;
+      if (bandDrag) {
+        cancelBandDrag();
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (!state.bars.length) return;
+      const ctx = getBandContext();
+      if (!ctx || !ctx.vap) return;
+      const pt = bandPointFromEvent(event);
+      if (pt.x > ctx.plotRight) return;
+      if (pt.y < 0 || pt.y > bandPlotHeight()) return;
+      const rawPrice = bandPriceAtY(pt.y, ctx);
+      if (rawPrice == null) return;
+
+      // 只攔截點在 VAP 量條本身的點擊；量條左側的 K 棒區域放行給單根分價量選取，避免熱區重疊。
+      const coarsePointer = event.pointerType === "touch" || isCoarsePointer();
+      const tolX = coarsePointer ? 12 : 4;
+      let mode = "create";
+      const sel = state.bandSelection;
+      if (sel) {
+        const yHigh = candleSeries.priceToCoordinate(sel.high);
+        const yLow = candleSeries.priceToCoordinate(sel.low);
+        const tol = coarsePointer ? 16 : 9;
+        const nearHigh = yHigh != null && Math.abs(pt.y - yHigh) <= tol;
+        const nearLow = yLow != null && Math.abs(pt.y - yLow) <= tol;
+        if (nearHigh || nearLow) {
+          const edge = nearHigh ? sel.high : sel.low;
+          const edgeLeft = vapBarLeftNearPrice(edge, ctx);
+          const handleHit = pt.x >= ctx.plotRight - 24 - tolX;
+          if ((edgeLeft != null && pt.x >= edgeLeft - tolX) || handleHit) {
+            mode = nearHigh ? "resizeHigh" : "resizeLow";
+          } else if (isPointOnVapBinBar(pt, ctx, rawPrice, tolX)) {
+            mode = "create";
+          } else {
+            return;
+          }
+        } else if (
+          yHigh != null &&
+          yLow != null &&
+          pt.y >= Math.min(yHigh, yLow) &&
+          pt.y <= Math.max(yHigh, yLow) &&
+          isPointOnBandBars(pt, ctx, sel, tolX)
+        ) {
+          mode = "move";
+        } else if (isPointOnVapBinBar(pt, ctx, rawPrice, tolX)) {
+          mode = "create";
+        } else {
+          return;
+        }
+      } else if (!isPointOnVapBinBar(pt, ctx, rawPrice, tolX)) {
+        return;
+      }
+
+      bandDrag = {
+        id: event.pointerId,
+        mode,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        t: performance.now(),
+        grabPrice: rawPrice,
+        startPrice: resolveBandPrice(rawPrice, event.altKey, ctx),
+        orig: sel ? { low: sel.low, high: sel.high } : null,
+        moved: false,
+      };
+      if (state.selectedBarTime != null) clearBarSelection(false);
+      chartPointerDown = null;
+      lastChartTap = null;
+      chart.applyOptions({
+        handleScroll: { pressedMouseMove: false },
+        handleScale: { pressedMouseMove: false },
+      });
+      container.style.cursor = "ns-resize";
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    true
+  );
+
+  window.addEventListener("pointermove", (event) => {
+    if (!bandDrag || event.pointerId !== bandDrag.id) return;
+    const ctx = getBandContext();
+    if (!ctx || !ctx.vap) return;
+    const pt = bandPointFromEvent(event);
+    const dist = Math.hypot(event.clientX - bandDrag.startClientX, event.clientY - bandDrag.startClientY);
+    if (dist > 4) bandDrag.moved = true;
+    if (!bandDrag.moved) return;
+
+    const rawPrice = bandPriceAtY(pt.y, ctx);
+    if (rawPrice == null) return;
+    const bins = ctx.vap.bins;
+    const minPrice = bins[0].low;
+    const maxPrice = bins[bins.length - 1].high;
+    const resolved = resolveBandPrice(rawPrice, event.altKey, ctx);
+    if (resolved == null) return;
+    const clamped = Math.max(minPrice, Math.min(maxPrice, resolved));
+    const binSize = bandBinSize(ctx);
+    const range = maxPrice - minPrice;
+    const minGap = event.altKey ? range * 0.001 : Math.max(binSize * 0.5, range * 0.001);
+    let next = null;
+
+    if (bandDrag.mode === "create") {
+      const a = Math.max(minPrice, Math.min(maxPrice, bandDrag.startPrice));
+      next = { low: Math.min(a, clamped), high: Math.max(a, clamped) };
+    } else if (bandDrag.mode === "resizeHigh" && bandDrag.orig) {
+      next = { low: bandDrag.orig.low, high: Math.max(clamped, bandDrag.orig.low + minGap) };
+    } else if (bandDrag.mode === "resizeLow" && bandDrag.orig) {
+      next = { low: Math.min(clamped, bandDrag.orig.high - minGap), high: bandDrag.orig.high };
+    } else if (bandDrag.mode === "move" && bandDrag.orig) {
+      let delta = rawPrice - bandDrag.grabPrice;
+      if (!event.altKey && binSize > 0) delta = Math.round(delta / binSize) * binSize;
+      let low = bandDrag.orig.low + delta;
+      let high = bandDrag.orig.high + delta;
+      if (low < minPrice) {
+        low = minPrice;
+        high = low + (bandDrag.orig.high - bandDrag.orig.low);
+      }
+      if (high > maxPrice) {
+        high = maxPrice;
+        low = high - (bandDrag.orig.high - bandDrag.orig.low);
+      }
+      next = { low, high };
+    }
+    if (next && next.high > next.low) {
+      state.bandSelection = next;
+      scheduleVap();
+    }
+  });
+
+  function endBandDrag(event, canceled) {
+    if (!bandDrag || event.pointerId !== bandDrag.id) return;
+    const drag = bandDrag;
+    bandDrag = null;
+    restoreChartDragOptions();
+    if (canceled) {
+      state.bandSelection = drag.orig;
+      scheduleVap();
+      return;
+    }
+    const dist = Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY);
+    if (!drag.moved && dist <= 4) {
+      if (drag.mode === "create") {
+        const ctx = getBandContext();
+        if (ctx && ctx.vap) {
+          const p = drag.grabPrice;
+          let bin =
+            ctx.vap.bins.find((b) => p >= b.low && p < b.high) ||
+            (p >= ctx.vap.bins[ctx.vap.bins.length - 1].low ? ctx.vap.bins[ctx.vap.bins.length - 1] : null);
+          if (bin) {
+            const cur = state.bandSelection;
+            if (cur && cur.low === bin.low && cur.high === bin.high) {
+              state.bandSelection = null;
+            } else {
+              state.bandSelection = { low: bin.low, high: bin.high };
+            }
+          }
+        }
+      } else {
+        const now = performance.now();
+        const isDouble =
+          !!lastBandTap &&
+          now - lastBandTap.t <= 380 &&
+          Math.hypot(event.clientX - lastBandTap.x, event.clientY - lastBandTap.y) <= 48;
+        if (isDouble) {
+          state.bandSelection = null;
+          lastBandTap = null;
+        } else {
+          lastBandTap = { x: event.clientX, y: event.clientY, t: now };
+        }
+      }
+      scheduleVap();
+      return;
+    }
+    const sel = state.bandSelection;
+    if (!sel || !(sel.high > sel.low)) {
+      if (drag.mode === "create") {
+        const ctx = getBandContext();
+        let restored = null;
+        if (ctx && ctx.vap) {
+          const p = drag.grabPrice;
+          restored =
+            ctx.vap.bins.find((b) => p >= b.low && p < b.high) ||
+            (p >= ctx.vap.bins[ctx.vap.bins.length - 1].low ? ctx.vap.bins[ctx.vap.bins.length - 1] : null);
+          if (restored) restored = { low: restored.low, high: restored.high };
+        }
+        state.bandSelection = restored;
+      } else {
+        state.bandSelection = drag.orig;
+      }
+    }
+    scheduleVap();
+  }
+
+  window.addEventListener("pointerup", (event) => endBandDrag(event, false));
+  window.addEventListener("pointercancel", (event) => endBandDrag(event, true));
+
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && state.selectedBarTime != null) {
+    if (
+      event.key === "Escape" &&
+      (state.bandSelection || state.selectedBarTime != null)
+    ) {
+      clearBandSelection(true);
       clearBarSelection(true);
       return;
     }
@@ -1522,7 +2408,10 @@ export function createNoteChart({
     load,
     chart,
     getState: () => state,
-    clearSelection: () => clearBarSelection(true),
+    clearSelection: () => {
+      clearBandSelection(true);
+      clearBarSelection(true);
+    },
     setNotes(notes) {
       state.notes = Array.isArray(notes) ? notes : [];
       buildNoteStars();

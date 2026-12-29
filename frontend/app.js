@@ -16,6 +16,7 @@
     high: "高量",
     normal: "均量",
     low: "縮量",
+    none: "無資料",
   };
 
   const state = {
@@ -550,8 +551,14 @@
     return val >= 100 ? val.toFixed(2) : val.toFixed(3).replace(/0$/, "");
   }
 
+  // 無量能資料的 K 棒（例如指數代理量能開始前的年份）：後端給
+  // volume_grade "none" 與 metric_available false，不得顯示成 0 量或 1.0x。
+  function isMetricMissing(bar) {
+    return !!bar && (bar.volume_grade === "none" || bar.metric_available === false);
+  }
+
   function getBarBaseVolume(bar) {
-    if (!bar) return null;
+    if (!bar || isMetricMissing(bar)) return null;
     if (bar.metric_ma20 != null && Number.isFinite(bar.metric_ma20)) {
       return bar.metric_ma20;
     }
@@ -600,14 +607,21 @@
 
     lgTime.textContent = formatTimestamp(bar.time, state.interval, state.market);
     const moveRatio = bar.net_move_ratio != null ? bar.net_move_ratio : 1;
+    const metricMissing = isMetricMissing(bar);
+    const volSpan = metricMissing
+      ? `<span>量 <b>無資料</b> <small style="color:#9ca3af">(20MA --)</small></span>`
+      : `<span>量 <b>${formatMetricValue(getBarMetricValue(bar))}</b> <small style="color:#9ca3af">(20MA ${baseVol != null ? formatMetricValue(baseVol) : "--"})</small></span>`;
+    const volRatioSpan = metricMissing
+      ? `<span>量比 <b>無資料</b></span>`
+      : `<span class="legend-tip" data-tip-key="volRatio" tabindex="0">量比 <b>${Number(bar.vol_ratio || 0).toFixed(2)}x</b></span>`;
     lgOhlc.innerHTML = `
       <span>開 <b>${formatPrice(bar.open)}</b></span>
       <span>高 <b>${formatPrice(bar.high)}</b></span>
       <span>低 <b>${formatPrice(bar.low)}</b></span>
       <span>收 <b style="color:${chgColor}">${formatPrice(bar.close)}</b></span>
       <span style="color:${chgColor}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>
-      <span>量 <b>${formatMetricValue(getBarMetricValue(bar))}</b> <small style="color:#9ca3af">(20MA ${baseVol != null ? formatMetricValue(baseVol) : "--"})</small></span>
-      <span class="legend-tip" data-tip-key="volRatio" tabindex="0">量比 <b>${bar.vol_ratio.toFixed(2)}x</b></span>
+      ${volSpan}
+      ${volRatioSpan}
       <span class="legend-tip" data-tip-key="moveRatio" tabindex="0">幅比 <b>${Number(moveRatio).toFixed(2)}x</b></span>
     `;
     if (activeTipTarget && !document.contains(activeTipTarget)) hideUiTooltip();
@@ -1049,6 +1063,70 @@
     const baseline = (y0 != null && Number.isFinite(y0) ? y0 : plotH) - 2;
     const topLimit = paneTop + 4;
     return { paneTop, baseline, topLimit, plotH };
+  }
+
+  // 沒有量能資料的區段在圖上直接標示：交界處畫青色虛線，區段內在量區空白處
+  // 放大字「（無資料）」，讓「價格有資料、量能沒資料」一眼可見，不必 hover。
+  function drawMetricMissingOverlay(ctx, width, height) {
+    const bars = state.bars;
+    if (!bars.length) return;
+    const timeScaleApi = chart.timeScale();
+    const timeH =
+      typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+    const plotBottom = timeH > 0 ? height - timeH : height;
+    const { plotRight } = getVapStripMetrics(width);
+    const { paneTop, baseline } = getVolumePaneMetrics(height);
+    const labelY = paneTop + Math.max(0, baseline - paneTop) * 0.45;
+
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    let segStart = -1;
+    for (let i = 0; i <= bars.length; i++) {
+      const missing = i < bars.length && isMetricMissing(bars[i]);
+      if (missing && segStart < 0) segStart = i;
+      if (!missing && segStart >= 0) {
+        const boundaryX =
+          i < bars.length ? timeScaleApi.timeToCoordinate(bars[i].time) : null;
+        const startX = timeScaleApi.timeToCoordinate(bars[segStart].time);
+        const endX =
+          boundaryX != null
+            ? boundaryX
+            : timeScaleApi.timeToCoordinate(bars[i - 1].time);
+        if (startX != null && endX != null) {
+          const visLeft = Math.max(0, startX);
+          const visRight = Math.min(plotRight, endX);
+          if (
+            boundaryX != null &&
+            Number.isFinite(boundaryX) &&
+            boundaryX >= 0 &&
+            boundaryX <= plotRight
+          ) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(45, 212, 191, 0.65)";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([6, 5]);
+            ctx.beginPath();
+            ctx.moveTo(boundaryX, 0);
+            ctx.lineTo(boundaryX, plotBottom);
+            ctx.stroke();
+            ctx.restore();
+          }
+          if (visRight - visLeft >= 110) {
+            const fontPx = Math.max(
+              13,
+              Math.min(28, width * 0.018, (visRight - visLeft) / 5.5)
+            );
+            ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
+            ctx.fillStyle = "rgba(45, 212, 191, 0.85)";
+            ctx.fillText("（無資料）", (visLeft + visRight) / 2, labelY);
+          }
+        }
+        segStart = -1;
+      }
+    }
+    ctx.restore();
   }
 
   // 價位帶標註字級與桌面圖例／POC 標籤同級（16px），窄螢幕收斂至 13px
@@ -1812,7 +1890,7 @@
     vapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     vapCtx.clearRect(0, 0, width, height);
 
-    if (!state.showVap || state.bars.length === 0) {
+    if (state.bars.length === 0) {
       vapReadout.classList.add("hidden");
       return;
     }
@@ -1825,6 +1903,12 @@
     if (toIdx < fromIdx) return;
 
     const visibleBars = state.bars.slice(fromIdx, toIdx + 1);
+    // 無資料標示是資料狀態提示，不隨 VAP 開關隱藏，先畫再走原本流程
+    drawMetricMissingOverlay(vapCtx, width, height);
+    if (!state.showVap) {
+      vapReadout.classList.add("hidden");
+      return;
+    }
     const vap = computeVisibleVap(visibleBars, state.vapBins);
     const selBar =
       state.selectedBarTime != null ? state.barMap.get(state.selectedBarTime) : null;

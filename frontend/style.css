@@ -749,6 +749,10 @@ body.wl-dragging {
   white-space: nowrap;
 }
 
+.legend-grid span.wide {
+  grid-column: 1 / -1;
+}
+
 .swatch {
   display: inline-block;
   width: 11px;
@@ -761,6 +765,11 @@ body.wl-dragging {
 .swatch.high { background: #f59e0b; }
 .swatch.normal { background: #38bdf8; }
 .swatch.low { background: #5c6b7f; }
+.swatch.none {
+  background: transparent;
+  border: 1px dashed #94a3b8;
+  box-sizing: border-box;
+}
 
 .chart-stage {
   flex: 1;
@@ -938,6 +947,11 @@ body.wl-dragging {
 .vpa-badge.high { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
 .vpa-badge.normal { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
 .vpa-badge.low { background: rgba(92, 107, 127, 0.28); color: #9ca3af; }
+.vpa-badge.none {
+  background: transparent;
+  color: #9ca3af;
+  border: 1px dashed rgba(148, 163, 184, 0.55);
+}
 
 .vpa-signal-pill {
   padding: 2px 8px;

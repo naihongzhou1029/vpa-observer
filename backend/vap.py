@@ -148,7 +148,9 @@ def _period_constituents(
     symbol: str, market: str, interval: str, bar_time: int
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Aggregate daily bars into the weekly/monthly period that matches bar_time."""
-    daily_bars = fetcher.get_bars_for_chart(symbol, "1d", limit=3000)
+    daily_bars = fetcher.get_bars_for_chart(
+        symbol, "1d", limit=fetcher.DAILY_RESAMPLE_LIMIT
+    )
     if not daily_bars:
         return None, []
     tz_name = "Asia/Taipei" if market == "TW" else "America/New_York"

@@ -55,6 +55,13 @@ def analyze_vpa(
     ``metric`` selects the series behind vol_ma20 / vol_ratio / grades /
     signals: ``"volume"`` (shares, or Yahoo lots for ^TWII) or ``"amount"``
     (turnover NT$). Raw ``volume`` and ``amount`` are always returned.
+
+    Bars whose trailing 20-bar window holds no nonzero metric at all (e.g.
+    ^SOX before its SOXX volume proxy starts in 2001) have no volume data:
+    they get grade ``"none"``, ``metric_available=False`` and a null ratio
+    instead of a fabricated 1.0x baseline. The 20-period mean itself only
+    averages bars with a nonzero metric, so zero/no-data bars neither
+    dilute the baseline nor inflate the first bar after a gap.
     """
     if not bars:
         return {
@@ -79,8 +86,18 @@ def analyze_vpa(
     # 以 20 期平均同值為基準；首根沒有前收，退回首根實體 |收 − 開|。
     df["net_move"] = (df["close"] - prev_close).abs().fillna(df["body"])
     df["metric_value"] = df[metric_key]
-    df["vol_ma20"] = df[metric_key].rolling(window=20, min_periods=1).mean()
+    # Mean over nonzero bars only: zero/no-data bars must not dilute the
+    # baseline (a first real bar after a long zero stretch would otherwise
+    # read as an automatic ~20x spike).
+    df["vol_ma20"] = (
+        df[metric_key]
+        .where(df[metric_key] > 0)
+        .rolling(window=20, min_periods=1)
+        .mean()
+        .fillna(0.0)
+    )
     df["metric_ma20"] = df["vol_ma20"]
+    df["metric_available"] = df["vol_ma20"] > 0
     df["net_move_ma20"] = df["net_move"].rolling(window=20, min_periods=1).mean()
 
     df["vol_ratio"] = np.where(
@@ -96,11 +113,12 @@ def analyze_vpa(
     signal_counts: dict[str, int] = {}
 
     for idx, row in df.iterrows():
-        vol_ratio = round(float(row["vol_ratio"]), 2)
+        available = bool(row["metric_available"])
+        vol_ratio = round(float(row["vol_ratio"]), 2) if available else None
         net_move = round(float(row["net_move"]), 4)
         net_move_ma20 = round(float(row["net_move_ma20"]), 4)
         net_move_ratio = round(float(row["net_move_ratio"]), 2)
-        grade = _classify_volume_grade(vol_ratio)
+        grade = _classify_volume_grade(vol_ratio) if available else "none"
         # Skip signal detection on the very first 3 warmup bars
         if idx >= 3 and row[metric_key] > 0:
             sig_code, sig_label, sig_desc, m_pos, m_shape = _detect_signal(row)
@@ -118,6 +136,7 @@ def analyze_vpa(
                 "volume": float(row["volume"]),
                 "amount": float(row["amount"]),
                 "metric_value": float(row["metric_value"]),
+                "metric_available": available,
                 "metric_ma20": round(float(row["metric_ma20"]), 2),
                 "metric_ratio": vol_ratio,
                 "vol_ma20": round(float(row["vol_ma20"]), 2),
