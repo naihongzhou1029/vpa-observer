@@ -609,7 +609,8 @@ textarea {
   color: #7dd3fc;
 }
 
-.note-chart-capture-btn.is-primary {
+.note-chart-capture-btn.is-primary,
+.note-chart-capture-btn.is-locked {
   border-color: rgba(56, 189, 248, 0.5);
   background: var(--accent-dim);
   color: #7dd3fc;
@@ -673,6 +674,11 @@ textarea {
   z-index: 5;
   pointer-events: none;
   overflow: hidden;
+}
+
+/* 加註標籤專用圖層：畫在投資筆記圖示（z-index 5）之上，重疊時標籤文字不被圖示蓋住 */
+.note-annotation-canvas {
+  z-index: 6;
 }
 
 .note-chart-star {
@@ -741,7 +747,7 @@ textarea {
   position: absolute;
   top: 8px;
   left: 8px;
-  z-index: 6;
+  z-index: 7;
   pointer-events: none;
   max-width: calc(100% - 16px);
   padding: 6px 9px;
@@ -843,7 +849,7 @@ textarea {
   position: absolute;
   top: 8px;
   right: 70px;
-  z-index: 6;
+  z-index: 7;
   pointer-events: none;
   padding: 4px 8px;
   border: 1px solid rgba(36, 48, 71, 0.75);

@@ -5,8 +5,9 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261224w";
+  const VERSION = "20261224aa";
   const CHART_PREF_KEY = "vpa-note-chart";
+  const CHART_LOCK_PREF_KEY = "vpa-note-chart-locked";
   const MODE_PREF_KEY = "vpa-note-mode";
   const MOBILE_QUERY = "(max-width: 900px)";
 
@@ -69,6 +70,7 @@
     chartReadout: document.getElementById("note-chart-readout"),
     chartStatus: document.getElementById("note-chart-status"),
     chartSync: document.getElementById("note-chart-sync"),
+    chartLock: document.getElementById("note-chart-lock"),
     chartCopy: document.getElementById("note-chart-copy"),
     chartInsert: document.getElementById("note-chart-insert"),
     tfGroup: document.getElementById("note-tf-group"),
@@ -92,6 +94,7 @@
   let chartApi = null;
   let chartInterval = CHART_TFS.includes(chartTfParam) ? chartTfParam : "1d";
   let chartLoading = false;
+  let chartLocked = false;
   let usingFallback = false;
   let data = null;
   let revision = "";
@@ -1436,6 +1439,24 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     });
   }
 
+  // 鎖定頁面：調整好的時間窗與 K 棒寬度不再被誤觸拖曳或縮放推走，狀態記在瀏覽器偏好
+  function updateChartLockButton() {
+    if (!el.chartLock) return;
+    el.chartLock.classList.toggle("is-locked", chartLocked);
+    el.chartLock.setAttribute("aria-pressed", chartLocked ? "true" : "false");
+    el.chartLock.textContent = chartLocked ? "🔒 鎖定頁面" : "🔓 鎖定頁面";
+    el.chartLock.title = chartLocked
+      ? "頁面已鎖定（拖曳平移、滾輪與雙指縮放、座標軸拖曳停用），點擊解鎖"
+      : "鎖住目前的時間窗與 K 棒寬度，避免誤觸拖曳或縮放推走畫面";
+  }
+
+  function setChartLocked(locked, persist = true) {
+    chartLocked = !!locked;
+    updateChartLockButton();
+    if (chartApi) chartApi.setLocked(chartLocked);
+    if (persist) writePref(CHART_LOCK_PREF_KEY, chartLocked ? "1" : "0");
+  }
+
   async function copyChartSnapshot() {
     if (!chartReadyForCapture()) {
       showToast("線圖尚未載入完成，無法複製");
@@ -1702,6 +1723,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       chartApi = mod.createNoteChart({
         container: el.chartEl,
         vapCanvas: document.getElementById("note-vap-canvas"),
+        annotationCanvas: document.getElementById("note-annotation-canvas"),
         legendEl: el.chartLegend,
         readoutEl: el.chartReadout,
         statusEl: el.chartStatus,
@@ -1713,6 +1735,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
         initialWindow: initialChartWindow,
       });
       chartApi.setAnnotations(annotations);
+      chartApi.setLocked(chartLocked);
       const collapsed = readPref(CHART_PREF_KEY) === "0";
       setChartCollapsed(collapsed && !isMobileLayout(), false);
       if (isMobileLayout()) {
@@ -1764,6 +1787,11 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       loadChartData(tf);
     });
     el.chartSync.addEventListener("click", syncChart);
+    chartLocked = readPref(CHART_LOCK_PREF_KEY) === "1";
+    updateChartLockButton();
+    if (el.chartLock) {
+      el.chartLock.addEventListener("click", () => setChartLocked(!chartLocked));
+    }
     if (el.chartCopy) el.chartCopy.addEventListener("click", copyChartSnapshot);
     if (el.chartInsert) el.chartInsert.addEventListener("click", insertChartSnapshot);
     updateChartCaptureButtons();

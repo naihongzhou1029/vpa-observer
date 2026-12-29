@@ -379,6 +379,7 @@ function normalizeViewWindow(win) {
 export function createNoteChart({
   container,
   vapCanvas,
+  annotationCanvas,
   legendEl,
   readoutEl,
   statusEl,
@@ -389,6 +390,10 @@ export function createNoteChart({
   initialWindow,
 }) {
   const vapCtx = vapCanvas.getContext("2d");
+  // 加註標籤畫在專用圖層（CSS z-index 高於投資筆記圖示），重疊時標籤在圖示之上、不被蓋住；
+  // 未傳入時退回 VAP 圖層，行為與舊版相同
+  const annotationLayer = annotationCanvas || vapCanvas;
+  const annotationCtx = annotationLayer.getContext("2d");
   const state = {
     symbol: "",
     name: "",
@@ -410,6 +415,7 @@ export function createNoteChart({
     selectedVapBinIdx: null,
     bandSelection: null,
     barAnnotations: [],
+    locked: false,
     viewWindow: normalizeViewWindow(initialWindow),
     notes: [],
     noteStarItems: [],
@@ -444,6 +450,9 @@ export function createNoteChart({
     localization: {
       timeFormatter: (ts) => formatTimestamp(ts, state.interval, state.market),
     },
+    // 鎖定頁面時由 setLocked 關閉（見下方）；十字線不受 handleScroll／handleScale 影響
+    handleScroll: true,
+    handleScale: true,
   });
 
   const candleSeries = chart.addCandlestickSeries({
@@ -479,6 +488,16 @@ export function createNoteChart({
   function scheduleVap() {
     if (vapRaf) cancelAnimationFrame(vapRaf);
     vapRaf = requestAnimationFrame(drawVap);
+  }
+
+  // 鎖定頁面：停用拖曳平移、滾輪／雙指縮放與座標軸拖曳，畫面位置與 K 棒寬度不再被誤觸推走；
+  // 程式化還原時間窗（setVisibleLogicalRange、切換週期／日期／同步）不受影響，十字線照常
+  function setLocked(locked) {
+    state.locked = !!locked;
+    chart.applyOptions({
+      handleScroll: !state.locked,
+      handleScale: !state.locked,
+    });
   }
 
   // ---------------- 價位量能源：價位帶選取、貢獻帳本與量區標註 ----------------
@@ -710,6 +729,7 @@ export function createNoteChart({
   }
 
   // ---------------- K 棒加註標籤：hover 候選（深灰）與已加註（亮色青框） ----------------
+  // 標籤畫在專用圖層（annotationCtx，CSS z-index 高於投資筆記圖示層），與圖示重疊時標籤在上。
   // 不用核取方塊：顏色亮暗就是啟用狀態，點擊標籤切換。已加註標籤常駐顯示，
   // 候選標籤只在游標覆蓋該根 K 棒時出現（價格區給 OHLC、量區給成交量與日期），
   // 位置比照價位帶最大單日旗標：藥丸加引線連到對應價格點／量柱頂端。
@@ -729,7 +749,10 @@ export function createNoteChart({
     }
     if (field === "date") return formatAnnotationDate(bar, state.interval, state.market);
     const value = bar[field];
-    return Number.isFinite(value) ? `${formatPrice(value)}元` : null;
+    if (!Number.isFinite(value)) return null;
+    // 指數類代號（^ 前綴，如 ^TWII、^SOX）的價格單位是「點」不是「元」
+    const unit = state.symbol.startsWith("^") ? "點" : "元";
+    return `${formatPrice(value)}${unit}`;
   }
 
   function toggleBarAnnotation(time, interval, field) {
@@ -912,36 +935,69 @@ export function createNoteChart({
           rect.y < other.y + pillH + 4 &&
           rect.y + pillH + 4 > other.y
       );
-    function placeSingle(preferredX, preferredY, w) {
-      const x = clampX(preferredX, w);
-      const y0 = clampY(preferredY);
-      const step = pillH + 6;
-      for (const dy of [0, -step, step, -2 * step, 2 * step, -3 * step, 3 * step]) {
-        const candidate = { x, y: clampY(y0 + dy), w, h: pillH };
-        if (!collides(candidate)) return candidate;
+    // 同一根 K 棒的價格標籤整組放置：先依價格由高到低排序（畫面 y 由小到大），
+    // 再逐顆往下推開互不重疊。OHLC 數值接近時理想位置幾乎重疊，逐顆放再上下找空位
+    // 會把後放的「收」推到先放的「高」上面、上下順序反轉；整組排序後擠開也維持高在上、低在下。
+    // 價格相同時依高、收、開、低的順序排列。
+    const PRICE_FIELD_RANK = { high: 0, close: 1, open: 2, low: 3 };
+    function drawPriceFields(bar, fields, annotated, xBar) {
+      const entries = [];
+      for (const field of fields) {
+        const text = formatAnnotationValue(bar, field);
+        if (text == null) continue;
+        const yPrice = candleSeries.priceToCoordinate(bar[field]);
+        if (yPrice == null || yPrice < -pillH || yPrice > plotBottom + pillH) continue;
+        const w = measure(text);
+        entries.push({
+          field,
+          enabled: annotated.has(field),
+          text,
+          w,
+          x: clampX(xBar - 14 - w, w),
+          yPrice,
+          y: yPrice - pillH / 2,
+        });
       }
-      return { x, y: y0, w, h: pillH };
-    }
-
-    function drawPriceField(bar, field, enabled, xBar) {
-      const text = formatAnnotationValue(bar, field);
-      if (text == null) return;
-      const yPrice = candleSeries.priceToCoordinate(bar[field]);
-      if (yPrice == null || yPrice < -pillH || yPrice > plotBottom + pillH) return;
-      const w = measure(text);
-      const rect = placeSingle(xBar - 14 - w, yPrice - pillH / 2, w);
-      drawAnnotationPill(ctx, text, rect, enabled);
-      placed.push(rect);
-      annotationPills.push({
-        x: rect.x,
-        y: rect.y,
-        w: rect.w,
-        h: rect.h,
-        time: bar.time,
-        interval: state.interval,
-        field,
-      });
-      drawAnnotationLeader(ctx, rect, xBar, yPrice, enabled);
+      if (!entries.length) return;
+      entries.sort(
+        (a, b) => a.yPrice - b.yPrice || PRICE_FIELD_RANK[a.field] - PRICE_FIELD_RANK[b.field]
+      );
+      const step = pillH + 6;
+      const maxY = Math.max(2, plotBottom - pillH - 2);
+      // 向下推開：組內靠 cursor 依序不重疊，並避開先前 K 棒已放的標籤
+      let cursor = -Infinity;
+      for (const entry of entries) {
+        let y = Math.max(entry.y, cursor);
+        let guard = 0;
+        while (guard++ < 12 && collides({ x: entry.x, y: clampY(y), w: entry.w, h: pillH })) {
+          y += step;
+        }
+        entry.y = y;
+        cursor = y + step;
+      }
+      // 整組被推過畫面下緣時由下往上收回，組內順序不變
+      const last = entries[entries.length - 1];
+      if (last.y > maxY) {
+        last.y = maxY;
+        for (let i = entries.length - 2; i >= 0; i--) {
+          entries[i].y = Math.min(entries[i].y, entries[i + 1].y - step);
+        }
+      }
+      for (const entry of entries) {
+        const rect = { x: entry.x, y: clampY(entry.y), w: entry.w, h: pillH };
+        placed.push(rect);
+        drawAnnotationPill(ctx, entry.text, rect, entry.enabled);
+        annotationPills.push({
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+          time: bar.time,
+          interval: state.interval,
+          field: entry.field,
+        });
+        drawAnnotationLeader(ctx, rect, xBar, entry.yPrice, entry.enabled);
+      }
     }
 
     function drawVolumeStack(bar, items, xBar) {
@@ -1032,11 +1088,10 @@ export function createNoteChart({
       if (xBar == null || xBar < -60 || xBar > plotRight + 60) continue;
       const annotated = annotatedByTime.get(time) || new Set();
       const isHover = !!hoverBar && hoverBar.time === time;
-      for (const field of ["open", "high", "low", "close"]) {
-        if (annotated.has(field) || (isHover && hoverInPrice)) {
-          drawPriceField(bar, field, annotated.has(field), xBar);
-        }
-      }
+      const priceFields = ["open", "high", "low", "close"].filter(
+        (field) => annotated.has(field) || (isHover && hoverInPrice)
+      );
+      if (priceFields.length) drawPriceFields(bar, priceFields, annotated, xBar);
       const stack = [];
       if (annotated.has("volume") || (isHover && hoverInVolume)) {
         stack.push({ field: "volume", enabled: annotated.has("volume") });
@@ -2030,23 +2085,30 @@ export function createNoteChart({
     }
   }
 
+  // 覆蓋層 canvas 與容器同尺寸：需要時重設像素尺寸，並清掉上一幀內容
+  function prepareOverlayCanvas(canvas, ctx, width, height, dpr) {
+    if (
+      canvas.width !== Math.floor(width * dpr) ||
+      canvas.height !== Math.floor(height * dpr)
+    ) {
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+  }
+
   function drawVap() {
     const dpr = window.devicePixelRatio || 1;
     const width = container.clientWidth;
     const height = container.clientHeight;
     if (!width || !height) return;
-    if (
-      vapCanvas.width !== Math.floor(width * dpr) ||
-      vapCanvas.height !== Math.floor(height * dpr)
-    ) {
-      vapCanvas.width = Math.floor(width * dpr);
-      vapCanvas.height = Math.floor(height * dpr);
-      vapCanvas.style.width = `${width}px`;
-      vapCanvas.style.height = `${height}px`;
+    prepareOverlayCanvas(vapCanvas, vapCtx, width, height, dpr);
+    if (annotationLayer !== vapCanvas) {
+      prepareOverlayCanvas(annotationLayer, annotationCtx, width, height, dpr);
     }
-
-    vapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    vapCtx.clearRect(0, 0, width, height);
 
     if (!state.bars.length) {
       if (readoutEl) readoutEl.classList.add("hidden");
@@ -2068,7 +2130,7 @@ export function createNoteChart({
       state.selectedBarTime != null ? state.barMap.get(state.selectedBarTime) : null;
     if (!vap && !selBar) {
       if (readoutEl) readoutEl.classList.add("hidden");
-      drawBarAnnotations(vapCtx, width, height);
+      drawBarAnnotations(annotationCtx, width, height);
       return;
     }
 
@@ -2182,7 +2244,7 @@ export function createNoteChart({
         palette: PALETTE,
         selBar,
       });
-      drawBarAnnotations(vapCtx, width, height);
+      drawBarAnnotations(annotationCtx, width, height);
       return;
     }
 
@@ -2196,8 +2258,9 @@ export function createNoteChart({
         vap.pocPrice
       )}</span> · VA70% [${formatPrice(vap.valPrice)} 至 ${formatPrice(vap.vahPrice)}]`;
     }
-    // 加註標籤最後畫，壓在 VAP、價位帶與進帳 K 棒之上（比照總量標籤的順序教訓）
-    drawBarAnnotations(vapCtx, width, height);
+    // 加註標籤畫在專用圖層（z-index 高於投資筆記圖示），壓在 VAP、價位帶、進帳 K 棒與
+    // 投資筆記圖示之上（比照總量標籤的順序教訓）；快照合成依 z-index 排序，結果不變
+    drawBarAnnotations(annotationCtx, width, height);
   }
 
   function escapeHtml(value) {
@@ -3320,6 +3383,10 @@ export function createNoteChart({
     },
     getAnnotations() {
       return cloneBarAnnotations(state.barAnnotations);
+    },
+    setLocked,
+    isLocked() {
+      return state.locked;
     },
     getAnnotationPills() {
       return annotationPills.map((pill) => ({ ...pill }));
