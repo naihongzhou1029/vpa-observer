@@ -5,7 +5,7 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261224p";
+  const VERSION = "20261224u";
   const CHART_PREF_KEY = "vpa-note-chart";
   const MODE_PREF_KEY = "vpa-note-mode";
   const MOBILE_QUERY = "(max-width: 900px)";
@@ -94,6 +94,8 @@
   let data = null;
   let revision = "";
   let lastSaved = "";
+  let annotations = [];
+  let lastSavedAnnotations = [];
   let dirty = false;
   let saving = false;
   let pendingSave = false;
@@ -220,6 +222,87 @@
     return "";
   }
 
+  // 線圖加註（OHLC／成交量／日期標籤）：不是內文，隨同篇筆記一起存入
+  // 後端的 annotations 欄位；正規化規則與後端及線圖端一致（依時間與週期
+  // 排序、欄位依 canonical 順序），讓未儲存比較不因順序或重複而誤判。
+  const ANNOTATION_FIELDS = ["open", "high", "low", "close", "volume", "date"];
+  const ANNOTATION_INTERVALS = new Set(["5m", "15m", "60m", "1d", "1w", "1mo"]);
+
+  function normalizeAnnotations(list) {
+    if (!Array.isArray(list)) return [];
+    const byKey = new Map();
+    for (const entry of list) {
+      if (!entry || typeof entry !== "object") continue;
+      const time = Math.round(Number(entry.time));
+      const interval = String(entry.interval || "");
+      if (
+        !Number.isFinite(time) ||
+        time <= 0 ||
+        !ANNOTATION_INTERVALS.has(interval) ||
+        !Array.isArray(entry.fields)
+      ) {
+        continue;
+      }
+      const key = `${interval}|${time}`;
+      let record = byKey.get(key);
+      if (!record) {
+        record = { time, interval, fieldSet: new Set() };
+        byKey.set(key, record);
+      }
+      for (const field of entry.fields) {
+        if (ANNOTATION_FIELDS.includes(field)) record.fieldSet.add(field);
+      }
+    }
+    const out = [];
+    for (const record of byKey.values()) {
+      const fields = ANNOTATION_FIELDS.filter((f) => record.fieldSet.has(f));
+      if (fields.length) out.push({ time: record.time, interval: record.interval, fields });
+    }
+    out.sort(
+      (a, b) =>
+        a.time - b.time || (a.interval < b.interval ? -1 : a.interval > b.interval ? 1 : 0)
+    );
+    return out;
+  }
+
+  function cloneAnnotations(list) {
+    return normalizeAnnotations(list).map((entry) => ({
+      time: entry.time,
+      interval: entry.interval,
+      fields: [...entry.fields],
+    }));
+  }
+
+  function annotationsEqual(a, b) {
+    return JSON.stringify(normalizeAnnotations(a)) === JSON.stringify(normalizeAnnotations(b));
+  }
+
+  function hasUnsavedChanges() {
+    return dirty || !annotationsEqual(annotations, lastSavedAnnotations);
+  }
+
+  function applyServerAnnotations(list) {
+    annotations = cloneAnnotations(list);
+    lastSavedAnnotations = cloneAnnotations(annotations);
+    if (chartApi && typeof chartApi.setAnnotations === "function") {
+      chartApi.setAnnotations(annotations);
+    }
+  }
+
+  function onChartAnnotationsChange(next) {
+    annotations = normalizeAnnotations(next);
+    if (!loaded || conflict) return;
+    if (saving) {
+      pendingSave = true;
+      return;
+    }
+    clearTimeout(saveTimer);
+    setStatus("dirty", "等待儲存…");
+    saveTimer = setTimeout(() => {
+      saveNow("auto");
+    }, 350);
+  }
+
   function updateHeader() {
     el.symbol.textContent = symbol;
     const displayName =
@@ -324,7 +407,12 @@
     }
 
     const content = getContent();
-    if (!forceOverwrite && content === lastSaved) {
+    const annSnapshot = normalizeAnnotations(annotations);
+    if (
+      !forceOverwrite &&
+      content === lastSaved &&
+      annotationsEqual(annSnapshot, lastSavedAnnotations)
+    ) {
       dirty = false;
       if (reason === "manual") setStatus("saved", "已是最新");
       return true;
@@ -334,7 +422,9 @@
       data &&
       !data.exists &&
       !content.trim() &&
-      !lastSaved.trim()
+      !lastSaved.trim() &&
+      !annSnapshot.length &&
+      !lastSavedAnnotations.length
     ) {
       dirty = false;
       setStatus("saved", "尚未新增內容");
@@ -347,6 +437,7 @@
     try {
       const body = JSON.stringify({
         content,
+        annotations: annSnapshot,
         base_revision: forceOverwrite ? null : revision,
         force: !!forceOverwrite,
       });
@@ -358,16 +449,24 @@
 
       revision = res.revision || "";
       lastSaved = content;
+      const savedAnnotations = normalizeAnnotations(res.annotations || annSnapshot);
+      lastSavedAnnotations = cloneAnnotations(savedAnnotations);
+      if (annotationsEqual(annotations, annSnapshot)) {
+        annotations = cloneAnnotations(savedAnnotations);
+      }
       data = Object.assign({}, data, {
         exists: !!res.exists,
         content: res.content || "",
+        annotations: savedAnnotations,
         title: res.title || "",
         notes: res.notes || [],
         updated_at: res.updated_at,
         file_size: res.file_size || 0,
         name: (data && data.name) || res.name || "",
       });
-      dirty = getContent() !== lastSaved;
+      dirty =
+        getContent() !== lastSaved ||
+        !annotationsEqual(annotations, lastSavedAnnotations);
       conflict = false;
       clearTimeout(retryTimer);
       hideConflict();
@@ -441,6 +540,7 @@
       lastSaved = fresh.content || "";
       revision = fresh.revision || "";
       data = Object.assign({}, data, fresh);
+      applyServerAnnotations(fresh.annotations);
       dirty = false;
       conflict = false;
       hideConflict();
@@ -466,11 +566,11 @@
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     if (conflict) return false;
-    if (dirty) {
+    if (hasUnsavedChanges()) {
       const ok = await saveNow("navigate");
-      if (!ok || dirty || saving || conflict) return false;
+      if (!ok || hasUnsavedChanges() || saving || conflict) return false;
     }
-    return !dirty && !saving && !conflict;
+    return !hasUnsavedChanges() && !saving && !conflict;
   }
 
   // ---------------- 匯出：PDF 以列印版面存檔，HTML 產自包含單檔供手機傳閱 ----------------
@@ -859,7 +959,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       showToast("匯出元件未載入，請重新整理頁面");
       return;
     }
-    if (dirty || saving) {
+    if (hasUnsavedChanges() || saving) {
       const saved = await ensureCurrentNoteSaved();
       if (!saved) {
         showToast("目前內容尚未儲存，已取消匯出");
@@ -950,7 +1050,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       showToast("請先解決版本衝突，再切換筆記");
       return false;
     }
-    if (dirty || saving) {
+    if (hasUnsavedChanges() || saving) {
       const saved = await ensureCurrentNoteSaved();
       if (seq !== noteSwitchSeq) return false;
       if (!saved) {
@@ -973,7 +1073,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     }
     if (seq !== noteSwitchSeq) return false;
     // Typed while the target was loading: keep the edits, abort the switch.
-    if (dirty || saving || conflict) {
+    if (hasUnsavedChanges() || saving || conflict) {
       showToast("目前內容尚未儲存，已取消切換");
       return false;
     }
@@ -984,6 +1084,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     revision = fresh.revision || "";
     lastSaved = fresh.content || "";
     dirty = false;
+    applyServerAnnotations(fresh.annotations);
     setEditorValue(fresh.content || "");
     updateHeader();
     updateDateSelect(data.notes || []);
@@ -1106,7 +1207,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       showToast("請先解決版本衝突，再刪除筆記");
       return;
     }
-    if (dirty || saving) {
+    if (hasUnsavedChanges() || saving) {
       const saved = await ensureCurrentNoteSaved();
       if (!saved) {
         showToast("目前內容尚未儲存，已取消刪除");
@@ -1169,11 +1270,13 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
             dirty ||
             saving ||
             conflict ||
+            !annotationsEqual(annotations, lastSavedAnnotations) ||
             getContent() !== (fresh.content || "");
           data = Object.assign({}, data, fresh);
           if (!keptTyping) {
             revision = fresh.revision || "";
             lastSaved = fresh.content || "";
+            applyServerAnnotations(fresh.annotations);
             updateHeader();
             updateStatsNow();
             setStatus(
@@ -1194,11 +1297,16 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
           data = Object.assign({}, data, {
             exists: false,
             content: "",
+            annotations: [],
             title: "",
             notes,
             updated_at: res.updated_at,
             file_size: res.file_size || 0,
           });
+          lastSavedAnnotations = [];
+          if (chartApi && typeof chartApi.setAnnotations === "function") {
+            chartApi.setAnnotations(annotations);
+          }
           updateHeader();
           updateDateSelect(notes);
           updateStatsNow();
@@ -1306,7 +1414,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     } catch (err) {
       showToast(`圖片處理失敗：${err.message}`);
     } finally {
-      if (!saving && !dirty) setStatus("saved", "已載入");
+      if (!saving && !hasUnsavedChanges()) setStatus("saved", "已載入");
     }
   }
 
@@ -1533,8 +1641,10 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
         onNoteStarSelect: (targetDate) => switchNoteDate(targetDate),
         onNoteContextMenu: (clientX, clientY, target) =>
           openNoteChartMenu(clientX, clientY, target),
+        onAnnotationsChange: (next) => onChartAnnotationsChange(next),
         initialWindow: initialChartWindow,
       });
+      chartApi.setAnnotations(annotations);
       const collapsed = readPref(CHART_PREF_KEY) === "0";
       setChartCollapsed(collapsed && !isMobileLayout(), false);
       if (isMobileLayout()) {
@@ -1638,9 +1748,9 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
         return;
       }
       if (!target || !isValidDate(target)) return;
-      if (dirty || saving) {
+      if (hasUnsavedChanges() || saving) {
         const ok = await saveNow("navigate");
-        if (!ok && (dirty || saving || conflict)) {
+        if (!ok && (hasUnsavedChanges() || saving || conflict)) {
           showToast("目前內容尚未儲存，已取消切換");
           return;
         }
@@ -1656,20 +1766,25 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     });
 
     window.addEventListener("beforeunload", (event) => {
-      if (dirty || saving) {
+      if (hasUnsavedChanges() || saving) {
         event.preventDefault();
         event.returnValue = "";
       }
     });
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden" && dirty && !saving && !conflict) {
+      if (
+        document.visibilityState === "hidden" &&
+        hasUnsavedChanges() &&
+        !saving &&
+        !conflict
+      ) {
         saveNow("hide");
       }
     });
 
     window.addEventListener("online", () => {
-      if (dirty && !conflict && !saving) saveNow("online");
+      if (hasUnsavedChanges() && !conflict && !saving) saveNow("online");
     });
 
     window.addEventListener("resize", () => {
@@ -1738,6 +1853,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
 
     lastSaved = data.content || "";
     revision = data.revision || "";
+    applyServerAnnotations(data.annotations);
     updateHeader();
     updateDateSelect(data.notes || []);
     await initEditor();

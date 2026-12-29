@@ -95,6 +95,9 @@ class NoteSaveRequest(BaseModel):
     content: str
     base_revision: str | None = None
     force: bool = False
+    # 線圖加註（OHLC／成交量／日期標籤）與內文一起存，但不屬於內文；
+    # 未帶此欄位時後端保留該篇既有加註，不會被純文字存檔清掉。
+    annotations: list[dict[str, Any]] | None = None
 
 
 def _note_display_name(symbol: str) -> str:
@@ -217,6 +220,7 @@ def api_save_note_section(
             req.content,
             base_revision=req.base_revision,
             force=req.force,
+            annotations=req.annotations,
         )
     except notes.NoteConflict as exc:
         try:

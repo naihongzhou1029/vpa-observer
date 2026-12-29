@@ -22,6 +22,7 @@ detect a conflict instead of silently overwriting each other.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -49,6 +50,17 @@ _IMAGE_MD_RE = re.compile(
     r"!\[[^\]]*\]\(\s*(?:data:|https?:)[^)]*\)", re.IGNORECASE
 )
 _HTML_IMG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+
+# 線圖加註欄位：使用者在筆記頁線圖上點亮的 OHLC／成交量／日期標籤不是內文，
+# 以專用 HTML 註解區塊存放在該日期區段末尾，讀出時剝除並改走 API 的
+# ``annotations`` 欄位，讓編輯器、預覽與字數統計都不會看到這段 JSON。
+_ANNOTATIONS_BLOCK_RE = re.compile(
+    r"<!--\s*vpa-annotations\s*\n(.*?)\n?\s*-->", re.DOTALL
+)
+_ANNOTATION_FIELDS = ("open", "high", "low", "close", "volume", "date")
+_ANNOTATION_INTERVALS = frozenset({"5m", "15m", "60m", "1d", "1w", "1mo"})
+_ANNOTATION_MAX_ENTRIES = 1000
+_ANNOTATION_MAX_BYTES = 64 * 1024
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -140,12 +152,106 @@ def _join_section_bodies(sections: list[dict[str, Any]], day: str) -> str:
     return "\n\n".join(parts)
 
 
-def _revision(content: str) -> str:
-    """Return a stable hash for a section body; empty content has no revision."""
+def _normalize_annotations(raw: Any, *, strict: bool) -> list[dict[str, Any]]:
+    """Validate and canonicalize chart annotations.
+
+    Each entry is ``{"time": epoch秒, "interval": "1d", "fields": [...]}``.
+    Duplicate (time, interval) entries merge their fields; fields are stored
+    in canonical order and entries sorted by (time, interval) so equal sets
+    always serialize identically.  Strict mode (used for save payloads)
+    rejects malformed input, lenient mode (used when reading files that may
+    have been hand-edited) drops whatever does not validate.
+    """
+
+    def _invalid() -> list[dict[str, Any]]:
+        if strict:
+            raise ValueError("線圖加註資料格式不正確")
+        return []
+
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        return _invalid()
+    if len(raw) > _ANNOTATION_MAX_ENTRIES:
+        return _invalid()
+    merged: dict[tuple[int, str], set[str]] = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            if strict:
+                raise ValueError("線圖加註資料格式不正確")
+            continue
+        time_val = entry.get("time")
+        interval_val = entry.get("interval")
+        fields_val = entry.get("fields")
+        if (
+            isinstance(time_val, bool)
+            or not isinstance(time_val, int)
+            or time_val <= 0
+            or interval_val not in _ANNOTATION_INTERVALS
+            or not isinstance(fields_val, list)
+            or not fields_val
+        ):
+            if strict:
+                raise ValueError("線圖加註資料格式不正確")
+            continue
+        fields = [f for f in fields_val if f in _ANNOTATION_FIELDS]
+        if strict and len(fields) != len(fields_val):
+            raise ValueError("線圖加註資料格式不正確")
+        if not fields:
+            continue
+        key = (time_val, str(interval_val))
+        merged.setdefault(key, set()).update(fields)
+    normalized = [
+        {
+            "time": time_val,
+            "interval": interval_val,
+            "fields": [f for f in _ANNOTATION_FIELDS if f in field_set],
+        }
+        for (time_val, interval_val), field_set in sorted(merged.items())
+    ]
+    encoded = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > _ANNOTATION_MAX_BYTES:
+        return _invalid()
+    return normalized
+
+
+def _extract_annotations(body: str) -> tuple[str, list[dict[str, Any]], bool]:
+    """Remove every annotations block from a body and return what it held."""
+    text = body or ""
+    matches = list(_ANNOTATIONS_BLOCK_RE.finditer(text))
+    if not matches:
+        return text, [], False
+    merged: list[dict[str, Any]] = []
+    for match in matches:
+        try:
+            parsed = json.loads(match.group(1))
+        except (ValueError, TypeError):
+            continue
+        merged.extend(_normalize_annotations(parsed, strict=False))
+    cleaned = _ANNOTATIONS_BLOCK_RE.sub("", text)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip("\n")
+    return cleaned, _normalize_annotations(merged, strict=False), True
+
+
+def _annotations_block(annotations: list[dict[str, Any]]) -> str:
+    """Serialize annotations into the trailing HTML-comment block."""
+    payload = json.dumps(annotations, ensure_ascii=False, separators=(",", ":"))
+    return f"<!-- vpa-annotations\n{payload}\n-->"
+
+
+def _revision(content: str, annotations: list[dict[str, Any]] | None = None) -> str:
+    """Return a stable hash for a section; annotations join the hash when present."""
     text = (content or "").strip()
-    if not text:
+    ann = annotations or []
+    if not ann and not text:
         return ""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    payload = text
+    if ann:
+        canonical = json.dumps(
+            ann, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        )
+        payload = f"{text}\x00{canonical}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 _EMOJI_SINGLETONS = frozenset(
@@ -315,6 +421,11 @@ def _build_summary(
     notes: list[dict[str, Any]] = []
     for day in sorted(order, reverse=True):
         body = "\n\n".join(grouped[day]["bodies"])
+        # 加註區塊只是線圖標籤的儲存形式，不進預覽、字數與開頭 Emoji 判斷；
+        # 只有加註、沒有內文的日期不列入筆記清單（主圖不因此多一顆圖示）
+        body, _annotations, _found = _extract_annotations(body)
+        if not body.strip():
+            continue
         preview, image_count = _preview(body)
         notes.append(
             {
@@ -366,7 +477,8 @@ def get_section(symbol: str, day: str) -> dict[str, Any]:
         content, stat = _read_text(path)
     sections = _sections(content)
     matching = [sec for sec in sections if sec["date"] == date]
-    body = _join_section_bodies(sections, date)
+    raw_body = _join_section_bodies(sections, date)
+    body, annotations, _found = _extract_annotations(raw_body)
     summary = _build_summary(sym, content, stat)
     return {
         "symbol": sym,
@@ -374,7 +486,8 @@ def get_section(symbol: str, day: str) -> dict[str, Any]:
         "exists": bool(body.strip()),
         "title": next((sec["title"] for sec in matching if sec["title"]), ""),
         "content": body,
-        "revision": _revision(body),
+        "annotations": annotations,
+        "revision": _revision(body, annotations),
         "notes": summary["notes"],
         "updated_at": summary["updated_at"],
         "file_size": summary["file_size"],
@@ -481,8 +594,15 @@ def save_section(
     content: str,
     base_revision: str | None = None,
     force: bool = False,
+    annotations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Create or replace one date section and return the new section state."""
+    """Create or replace one date section and return the new section state.
+
+    ``annotations=None`` (older clients) keeps whatever annotations the
+    section already holds; an explicit list replaces them wholesale.  A
+    block embedded in ``content`` itself is always stripped and only used
+    when ``annotations`` is None.
+    """
     sym = _validate_symbol(symbol)
     date = _validate_date(day)
     if not isinstance(content, str):
@@ -490,6 +610,12 @@ def save_section(
     body = content.replace("\r\n", "\n").replace("\r", "\n")
     if len(body.encode("utf-8")) > MAX_SECTION_BYTES:
         raise ValueError("單篇筆記過大（超過 20 MB），請減少圖片")
+    provided = (
+        _normalize_annotations(annotations, strict=True)
+        if annotations is not None
+        else None
+    )
+    body, embedded_annotations, embedded_found = _extract_annotations(body)
     # A date-prefixed H1 inside the body would split the section on the next
     # read. Demote it to H2 so the file structure stays intact.
     body = re.sub(r"(?m)^#[ \t]+(\d{4}-\d{2}-\d{2})", r"## \1", body)
@@ -499,8 +625,11 @@ def save_section(
     with _lock_for(sym):
         raw, stat = _read_text(path)
         sections = _sections(raw)
-        current_body = _join_section_bodies(sections, date)
-        current_revision = _revision(current_body)
+        current_raw_body = _join_section_bodies(sections, date)
+        current_body, current_annotations, _found = _extract_annotations(
+            current_raw_body
+        )
+        current_revision = _revision(current_body, current_annotations)
         if (
             not force
             and base_revision is not None
@@ -508,14 +637,25 @@ def save_section(
         ):
             raise NoteConflict(current_body, current_revision)
 
+        if provided is not None:
+            chosen = provided
+        elif embedded_found:
+            chosen = embedded_annotations
+        else:
+            chosen = current_annotations
+        effective_body = body
+        if chosen:
+            block = _annotations_block(chosen)
+            effective_body = f"{body}\n\n{block}" if body.strip() else block
+
         has_section = any(sec["date"] == date for sec in sections)
-        if not has_section and not body.strip():
+        if not has_section and not effective_body.strip():
             # Opening a new note and closing it without typing must not create
             # an empty date heading or a star. Do not write anything; the
             # section state is returned after the lock is released.
             pass
         else:
-            new_raw = _compose_update(raw, sections, date, body)
+            new_raw = _compose_update(raw, sections, date, effective_body)
             if len(new_raw.encode("utf-8")) > MAX_FILE_BYTES:
                 raise ValueError("筆記檔案過大（超過 40 MB），請減少圖片")
             _atomic_write(path, new_raw)

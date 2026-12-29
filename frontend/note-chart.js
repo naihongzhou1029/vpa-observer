@@ -128,6 +128,77 @@ function formatPrice(val) {
   return val >= 100 ? val.toFixed(2) : val.toFixed(3).replace(/0$/, "");
 }
 
+// ---------------- 筆記線圖加註：OHLC／成交量／日期標籤 ----------------
+// 加註依「K 棒時間 + 週期」識別，欄位取自 ANNOTATION_FIELDS；正規化後依
+// (time, interval) 排序、欄位依 canonical 順序，與後端正規化結果一致。
+const ANNOTATION_FIELDS = ["open", "high", "low", "close", "volume", "date"];
+const annotationTimeFormatters = new Map();
+
+function normalizeBarAnnotations(list) {
+  if (!Array.isArray(list)) return [];
+  const byKey = new Map();
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const time = Math.round(Number(entry.time));
+    const interval = String(entry.interval || "");
+    if (
+      !Number.isFinite(time) ||
+      time <= 0 ||
+      !TF_LABELS[interval] ||
+      !Array.isArray(entry.fields)
+    ) {
+      continue;
+    }
+    const key = `${interval}|${time}`;
+    let record = byKey.get(key);
+    if (!record) {
+      record = { time, interval, fieldSet: new Set() };
+      byKey.set(key, record);
+    }
+    for (const field of entry.fields) {
+      if (ANNOTATION_FIELDS.includes(field)) record.fieldSet.add(field);
+    }
+  }
+  const out = [];
+  for (const record of byKey.values()) {
+    const fields = ANNOTATION_FIELDS.filter((f) => record.fieldSet.has(f));
+    if (fields.length) out.push({ time: record.time, interval: record.interval, fields });
+  }
+  out.sort(
+    (a, b) =>
+      a.time - b.time || (a.interval < b.interval ? -1 : a.interval > b.interval ? 1 : 0)
+  );
+  return out;
+}
+
+function cloneBarAnnotations(list) {
+  return normalizeBarAnnotations(list).map((entry) => ({
+    time: entry.time,
+    interval: entry.interval,
+    fields: [...entry.fields],
+  }));
+}
+
+function formatAnnotationDate(bar, interval, market) {
+  const [year, month, day] = localDateKey(bar.time, market).split("-");
+  const base = `${year}年${Number(month)}/${day}`;
+  if (interval === "5m" || interval === "15m" || interval === "60m") {
+    const tz = TZ_BY_MARKET[market] || TZ_BY_MARKET.US;
+    let fmt = annotationTimeFormatters.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat("en-GB", {
+        timeZone: tz,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+      annotationTimeFormatters.set(tz, fmt);
+    }
+    return `${base} ${fmt.format(new Date(bar.time * 1000))}`;
+  }
+  return base;
+}
+
 // 無量能資料的 K 棒（例如指數代理量能開始前的年份）：後端給
 // volume_grade "none" 與 metric_available false，不得顯示成 0 量或 1.0x。
 function isMetricMissing(bar) {
@@ -314,6 +385,7 @@ export function createNoteChart({
   starsEl,
   onNoteStarSelect,
   onNoteContextMenu,
+  onAnnotationsChange,
   initialWindow,
 }) {
   const vapCtx = vapCanvas.getContext("2d");
@@ -337,6 +409,7 @@ export function createNoteChart({
     selectedVapSeq: 0,
     selectedVapBinIdx: null,
     bandSelection: null,
+    barAnnotations: [],
     viewWindow: normalizeViewWindow(initialWindow),
     notes: [],
     noteStarItems: [],
@@ -634,6 +707,345 @@ export function createNoteChart({
     ctx.fillText(text, x + 8, y + h / 2 + 0.5);
     ctx.restore();
     return true;
+  }
+
+  // ---------------- K 棒加註標籤：hover 候選（深灰）與已加註（亮色青框） ----------------
+  // 不用核取方塊：顏色亮暗就是啟用狀態，點擊標籤切換。已加註標籤常駐顯示，
+  // 候選標籤只在游標覆蓋該根 K 棒時出現（價格區給 OHLC、量區給成交量與日期），
+  // 位置比照價位帶最大單日旗標：藥丸加引線連到對應價格點／量柱頂端。
+  let hoverBarTime = null;
+  let hoverPane = null;
+  let annotationPills = [];
+  let annotationPillPointer = null;
+
+  function formatAnnotationValue(bar, field) {
+    if (field === "volume") {
+      if (isMetricMissing(bar)) return null;
+      return formatMetricValue(
+        getBarMetricValue(bar, state.volumeMetric),
+        state.volumeMetric,
+        state.symbol
+      );
+    }
+    if (field === "date") return formatAnnotationDate(bar, state.interval, state.market);
+    const value = bar[field];
+    return Number.isFinite(value) ? `${formatPrice(value)}元` : null;
+  }
+
+  function toggleBarAnnotation(time, interval, field) {
+    const byKey = new Map();
+    for (const entry of state.barAnnotations) {
+      byKey.set(`${entry.interval}|${entry.time}`, {
+        time: entry.time,
+        interval: entry.interval,
+        fields: new Set(entry.fields),
+      });
+    }
+    const key = `${interval}|${time}`;
+    let record = byKey.get(key);
+    if (!record) {
+      record = { time, interval, fields: new Set() };
+      byKey.set(key, record);
+    }
+    if (record.fields.has(field)) record.fields.delete(field);
+    else record.fields.add(field);
+    if (!record.fields.size) byKey.delete(key);
+    state.barAnnotations = normalizeBarAnnotations(
+      [...byKey.values()].map((entry) => ({
+        time: entry.time,
+        interval: entry.interval,
+        fields: [...entry.fields],
+      }))
+    );
+    scheduleVap();
+    if (typeof onAnnotationsChange === "function") {
+      onAnnotationsChange(cloneBarAnnotations(state.barAnnotations));
+    }
+  }
+
+  // 游標是否覆蓋到 K 棒本體：價格區看蠟燭加影線（高到低的範圍），量區看量柱本身。
+  // 十字線會吸附到最近的 K 棒欄位，但只停在欄位裡的空白上下方不算覆蓋到本體，
+  // 候選標籤不應在那種位置出現。回傳覆蓋模式（"price"／"volume"）或 null。
+  function barGlyphCovers(bar, point) {
+    if (!bar || !point) return null;
+    const timeScaleApi = chart.timeScale();
+    const xBar = timeScaleApi.timeToCoordinate(bar.time);
+    if (xBar == null) return null;
+    const barSpacing =
+      (timeScaleApi.options && timeScaleApi.options().barSpacing) || 8;
+    if (point.x < xBar - barSpacing / 2 || point.x > xBar + barSpacing / 2) return null;
+    const pane = getVolumePaneMetrics(container.clientHeight);
+    if (point.y < pane.paneTop) {
+      const yHigh = candleSeries.priceToCoordinate(bar.high);
+      const yLow = candleSeries.priceToCoordinate(bar.low);
+      if (yHigh == null || yLow == null) return null;
+      const top = Math.min(yHigh, yLow) - 2;
+      const bottom = Math.max(yHigh, yLow) + 2;
+      return point.y >= top && point.y <= bottom ? "price" : null;
+    }
+    if (isMetricMissing(bar)) return null;
+    const yVolTop = volumeSeries.priceToCoordinate(
+      getBarMetricValue(bar, state.volumeMetric)
+    );
+    if (yVolTop == null) return null;
+    return point.y >= yVolTop - 2 && point.y <= pane.baseline + 2 ? "volume" : null;
+  }
+
+  // hover 鎖定區：該根 K 棒所有標籤框加上觸發模式的本體範圍的包圍盒（外擴 10px）。
+  // 游標從 K 棒移向標籤的途中必然先掃過隔壁 K 棒、或在上下相鄰標籤的空隙停頓，
+  // 只在「正停在標籤框上」或逐框邊距帶鎖住的話，空隙一到就換根、標籤跟著跳走；
+  // 包圍盒涵蓋整段進攻路線。注意只併入觸發模式的本體（價格模式不併量柱範圍、
+  // 量區模式不併蠟燭範圍），否則游標移到 K 棒下方空白或量區底部時候選還會留著。
+  function pointInAnnotationStickyZone(point, time, paneKind) {
+    const mine = annotationPills.filter((pill) => pill.time === time);
+    if (!mine.length) return false;
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    const grow = (x0, y0, x1, y1) => {
+      left = Math.min(left, x0);
+      right = Math.max(right, x1);
+      top = Math.min(top, y0);
+      bottom = Math.max(bottom, y1);
+    };
+    for (const pill of mine) grow(pill.x, pill.y, pill.x + pill.w, pill.y + pill.h);
+    const xBar = chart.timeScale().timeToCoordinate(time);
+    const bar = state.barMap.get(time);
+    if (bar && xBar != null) {
+      const timeScaleApi = chart.timeScale();
+      const barSpacing =
+        (timeScaleApi.options && timeScaleApi.options().barSpacing) || 8;
+      const glyphLeft = xBar - barSpacing / 2;
+      const glyphRight = xBar + barSpacing / 2;
+      if (paneKind === "price" || paneKind == null) {
+        const yHigh = candleSeries.priceToCoordinate(bar.high);
+        const yLow = candleSeries.priceToCoordinate(bar.low);
+        if (yHigh != null && yLow != null) grow(glyphLeft, yHigh, glyphRight, yLow);
+      }
+      if (paneKind === "volume" || paneKind == null) {
+        const yVolTop = volumeSeries.priceToCoordinate(
+          getBarMetricValue(bar, state.volumeMetric)
+        );
+        if (yVolTop != null) {
+          grow(
+            glyphLeft,
+            yVolTop,
+            glyphRight,
+            getVolumePaneMetrics(container.clientHeight).baseline
+          );
+        }
+      }
+    }
+    return (
+      point.x >= left - 10 &&
+      point.x <= right + 10 &&
+      point.y >= top - 10 &&
+      point.y <= bottom + 10
+    );
+  }
+
+  function drawAnnotationPill(ctx, text, rect, enabled) {
+    ctx.save();
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") {
+      ctx.roundRect(rect.x, rect.y, rect.w, rect.h, rect.h / 2);
+    } else {
+      ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    }
+    ctx.fillStyle = enabled ? "rgba(8, 12, 20, 0.9)" : "rgba(55, 65, 81, 0.85)";
+    ctx.fill();
+    ctx.strokeStyle = enabled ? "rgba(125, 211, 252, 0.95)" : "rgba(148, 163, 184, 0.5)";
+    ctx.lineWidth = enabled ? 1.2 : 1;
+    ctx.stroke();
+    ctx.fillStyle = enabled ? "#f0f9ff" : "#9ca3af";
+    ctx.font = `600 ${bandLabelFontPx()}px -apple-system, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, rect.x + rect.w / 2, rect.y + rect.h / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawAnnotationLeader(ctx, rect, targetX, targetY, enabled) {
+    const nearX = Math.max(rect.x, Math.min(targetX, rect.x + rect.w));
+    const nearY = Math.max(rect.y, Math.min(targetY, rect.y + rect.h));
+    if (Math.hypot(targetX - nearX, targetY - nearY) <= 6) return;
+    ctx.save();
+    ctx.strokeStyle = enabled ? "rgba(125, 211, 252, 0.9)" : "rgba(148, 163, 184, 0.55)";
+    ctx.lineWidth = 1.2;
+    if (!enabled) ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(nearX, nearY);
+    ctx.lineTo(targetX, targetY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBarAnnotations(ctx, width, height) {
+    annotationPills = [];
+    if (!state.bars.length) return;
+    if (!state.barAnnotations.length && hoverBarTime == null) return;
+
+    const timeScaleApi = chart.timeScale();
+    const timeH = typeof timeScaleApi.height === "function" ? timeScaleApi.height() : 0;
+    const plotBottom = timeH > 0 ? height - timeH : height;
+    const { plotRight } = getVapStripMetrics(width);
+    const pane = getVolumePaneMetrics(height);
+    const fontPx = bandLabelFontPx();
+    // 內距要留足：橢圓角會吃掉兩端空間，左右共 30px、上下各約 6.5px 才不會貼邊
+    const pillH = fontPx + 13;
+    const placed = [];
+
+    ctx.save();
+    ctx.font = `600 ${fontPx}px -apple-system, sans-serif`;
+    const measure = (text) => ctx.measureText(text).width + 30;
+    ctx.restore();
+
+    const clampX = (x, w) =>
+      Math.max(4, Math.min(x, Math.max(4, plotRight - w - 4)));
+    const clampY = (y) => Math.max(2, Math.min(y, Math.max(2, plotBottom - pillH - 2)));
+    const collides = (rect) =>
+      placed.some(
+        (other) =>
+          rect.x < other.x + other.w + 4 &&
+          rect.x + rect.w + 4 > other.x &&
+          rect.y < other.y + pillH + 4 &&
+          rect.y + pillH + 4 > other.y
+      );
+    function placeSingle(preferredX, preferredY, w) {
+      const x = clampX(preferredX, w);
+      const y0 = clampY(preferredY);
+      const step = pillH + 6;
+      for (const dy of [0, -step, step, -2 * step, 2 * step, -3 * step, 3 * step]) {
+        const candidate = { x, y: clampY(y0 + dy), w, h: pillH };
+        if (!collides(candidate)) return candidate;
+      }
+      return { x, y: y0, w, h: pillH };
+    }
+
+    function drawPriceField(bar, field, enabled, xBar) {
+      const text = formatAnnotationValue(bar, field);
+      if (text == null) return;
+      const yPrice = candleSeries.priceToCoordinate(bar[field]);
+      if (yPrice == null || yPrice < -pillH || yPrice > plotBottom + pillH) return;
+      const w = measure(text);
+      const rect = placeSingle(xBar - 14 - w, yPrice - pillH / 2, w);
+      drawAnnotationPill(ctx, text, rect, enabled);
+      placed.push(rect);
+      annotationPills.push({
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        time: bar.time,
+        interval: state.interval,
+        field,
+      });
+      drawAnnotationLeader(ctx, rect, xBar, yPrice, enabled);
+    }
+
+    function drawVolumeStack(bar, items, xBar) {
+      const entries = [];
+      for (const item of items) {
+        const text = formatAnnotationValue(bar, item.field);
+        if (text == null) continue;
+        entries.push({ ...item, text, w: measure(text) });
+      }
+      if (!entries.length) return;
+      const rawTop = volumeSeries.priceToCoordinate(
+        getBarMetricValue(bar, state.volumeMetric)
+      );
+      const barTop =
+        rawTop != null && Number.isFinite(rawTop) ? rawTop : pane.baseline;
+      const gap = 6;
+      const totalH = entries.length * pillH + (entries.length - 1) * gap;
+      const stackBottom = barTop - 10;
+      const step = pillH + gap;
+      let chosen = null;
+      for (const dy of [0, -step, -2 * step, step, -3 * step, 2 * step]) {
+        const rects = entries.map((entry, index) => ({
+          x: clampX(xBar - entry.w / 2, entry.w),
+          y: clampY(stackBottom - totalH + dy + index * step),
+          w: entry.w,
+          h: pillH,
+        }));
+        if (!rects.some((rect) => collides(rect))) {
+          chosen = rects;
+          break;
+        }
+        if (!chosen) chosen = rects;
+      }
+      // 虛線直拉到 K 棒：由 K 棒低點垂直拉到量柱頂端，先畫線、標籤再壓在線上，
+      // 量柱離 K 棒遠或上方標籤多時也對得起來是哪根 K 棒的量柱
+      const yLow = candleSeries.priceToCoordinate(bar.low);
+      const anyEnabled = entries.some((entry) => entry.enabled);
+      if (yLow != null && barTop > yLow) {
+        ctx.save();
+        ctx.strokeStyle = anyEnabled
+          ? "rgba(125, 211, 252, 0.75)"
+          : "rgba(148, 163, 184, 0.55)";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(xBar, yLow);
+        ctx.lineTo(xBar, barTop);
+        ctx.stroke();
+        ctx.restore();
+      }
+      entries.forEach((entry, index) => {
+        const rect = chosen[index];
+        drawAnnotationPill(ctx, entry.text, rect, entry.enabled);
+        placed.push(rect);
+        annotationPills.push({
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+          time: bar.time,
+          interval: state.interval,
+          field: entry.field,
+        });
+      });
+      if (yLow == null) {
+        const last = entries[entries.length - 1];
+        drawAnnotationLeader(ctx, chosen[chosen.length - 1], xBar, barTop, last.enabled);
+      }
+    }
+
+    const annotatedByTime = new Map();
+    for (const entry of state.barAnnotations) {
+      if (entry.interval !== state.interval) continue;
+      annotatedByTime.set(entry.time, new Set(entry.fields));
+    }
+    const hoverBar = hoverBarTime != null ? state.barMap.get(hoverBarTime) : null;
+    // 候選模式由觸發時的覆蓋模式決定（hoverPane），不隨游標 y 即時切換，
+    // 避免在走廊內移動時候選集在 OHLC 與成交量／日期之間跳換
+    const hoverInPrice = !!(hoverBar && hoverPane === "price");
+    const hoverInVolume = !!(hoverBar && hoverPane === "volume");
+
+    const times = new Set(annotatedByTime.keys());
+    if (hoverBar && (hoverInPrice || hoverInVolume)) times.add(hoverBar.time);
+    for (const time of [...times].sort((a, b) => a - b)) {
+      const bar = state.barMap.get(time);
+      if (!bar) continue;
+      const xBar = timeScaleApi.timeToCoordinate(time);
+      if (xBar == null || xBar < -60 || xBar > plotRight + 60) continue;
+      const annotated = annotatedByTime.get(time) || new Set();
+      const isHover = !!hoverBar && hoverBar.time === time;
+      for (const field of ["open", "high", "low", "close"]) {
+        if (annotated.has(field) || (isHover && hoverInPrice)) {
+          drawPriceField(bar, field, annotated.has(field), xBar);
+        }
+      }
+      const stack = [];
+      if (annotated.has("volume") || (isHover && hoverInVolume)) {
+        stack.push({ field: "volume", enabled: annotated.has("volume") });
+      }
+      if (annotated.has("date") || (isHover && hoverInVolume)) {
+        stack.push({ field: "date", enabled: annotated.has("date") });
+      }
+      if (stack.length) drawVolumeStack(bar, stack, xBar);
+    }
   }
 
   function drawBandPriceHighlight(ctx, band, plotRight) {
@@ -1656,6 +2068,7 @@ export function createNoteChart({
       state.selectedBarTime != null ? state.barMap.get(state.selectedBarTime) : null;
     if (!vap && !selBar) {
       if (readoutEl) readoutEl.classList.add("hidden");
+      drawBarAnnotations(vapCtx, width, height);
       return;
     }
 
@@ -1769,6 +2182,7 @@ export function createNoteChart({
         palette: PALETTE,
         selBar,
       });
+      drawBarAnnotations(vapCtx, width, height);
       return;
     }
 
@@ -1782,6 +2196,8 @@ export function createNoteChart({
         vap.pocPrice
       )}</span> · VA70% [${formatPrice(vap.valPrice)} 至 ${formatPrice(vap.vahPrice)}]`;
     }
+    // 加註標籤最後畫，壓在 VAP、價位帶與進帳 K 棒之上（比照總量標籤的順序教訓）
+    drawBarAnnotations(vapCtx, width, height);
   }
 
   function escapeHtml(value) {
@@ -2027,6 +2443,9 @@ export function createNoteChart({
     clearBarSelection(true);
     clearBandSelection(false);
     lastCrosshairPoint = null;
+    hoverBarTime = null;
+    hoverPane = null;
+    annotationPills = [];
     state.interval = interval;
     state.noteDate = noteDate;
     state.loading = true;
@@ -2110,18 +2529,86 @@ export function createNoteChart({
       (!prevPoint ||
         Math.abs(nextPoint.x - prevPoint.x) > 0.5 ||
         Math.abs(nextPoint.y - prevPoint.y) > 0.5);
+    const crosshairPresenceChanged = !!prevPoint !== !!nextPoint;
     if (pointerMoved && state.selectedVapBinIdx != null) {
       state.selectedVapBinIdx = null;
     }
     lastCrosshairPoint = nextPoint;
+    // 候選標籤只在游標覆蓋到 K 棒本體時出現（價格區看蠟燭與影線、量區看量柱）；
+    // 已覆蓋過本體、且游標還在「本體到標籤」的鎖定走廊內時保持，不因途中掃過
+    // 隔壁 K 棒或標籤空隙換根；離開走廊且未覆蓋任何本體時候選消失。
+    const candidateBar =
+      param && param.time ? state.barMap.get(param.time) || null : null;
+    let nextHoverTime = null;
+    let nextHoverPane = null;
+    if (
+      nextPoint &&
+      hoverBarTime != null &&
+      pointInAnnotationStickyZone(nextPoint, hoverBarTime, hoverPane)
+    ) {
+      nextHoverTime = hoverBarTime;
+      nextHoverPane = hoverPane;
+    } else if (candidateBar && nextPoint) {
+      const covers = barGlyphCovers(candidateBar, nextPoint);
+      if (covers) {
+        nextHoverTime = candidateBar.time;
+        nextHoverPane = covers;
+      }
+    }
+    hoverBarTime = nextHoverTime;
+    hoverPane = nextHoverPane;
     updateBandFlagHover(nextPoint);
-    if (state.selectedBarTime != null) scheduleVap();
+    if (pointerMoved || crosshairPresenceChanged) scheduleVap();
+    else if (state.selectedBarTime != null) scheduleVap();
     if (!hasCrosshair) {
       updateLegend(legendDefaultBar());
       return;
     }
-    const bar = state.barMap.get(param.time);
+    // 游標停在標籤上被鎖住時，legend 跟隨被鎖住的 K 棒（標籤所屬的那根），
+    // 不要換成游標底下、標籤左側的鄰近 K 棒
+    const bar =
+      (hoverBarTime != null && state.barMap.get(hoverBarTime)) ||
+      state.barMap.get(param.time);
     if (bar) updateLegend(bar);
+  });
+
+  // ---------------- 加註標籤點擊（捕獲階段，早於單根選取與價位帶手勢註冊） ----------------
+  function annotationPillAt(clientX, clientY) {
+    if (!annotationPills.length) return null;
+    const rect = container.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    return (
+      annotationPills.find(
+        (pill) => x >= pill.x && x <= pill.x + pill.w && y >= pill.y && y <= pill.y + pill.h
+      ) || null
+    );
+  }
+
+  container.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      const hit = annotationPillAt(event.clientX, event.clientY);
+      if (!hit) return;
+      annotationPillPointer = { id: event.pointerId, t: performance.now() };
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      toggleBarAnnotation(hit.time, hit.interval, hit.field);
+    },
+    true
+  );
+
+  container.addEventListener("pointermove", (event) => {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    if (annotationPillAt(event.clientX, event.clientY)) {
+      container.style.cursor = "pointer";
+    } else if (container.style.cursor === "pointer") {
+      container.style.cursor = "";
+    }
   });
 
   // ---------------- 點擊 K 棒高亮單根分價量（手機用雙擊） ----------------
@@ -2156,6 +2643,10 @@ export function createNoteChart({
 
   function endChartPointer(event, canceled) {
     activeChartPointers.delete(event.pointerId);
+    if (annotationPillPointer && annotationPillPointer.id === event.pointerId) {
+      annotationPillPointer = null;
+      return;
+    }
     const down = chartPointerDown;
     if (!down || down.id !== event.pointerId) return;
     chartPointerDown = null;
@@ -2457,6 +2948,10 @@ export function createNoteChart({
   });
 
   function endBandDrag(event, canceled) {
+    if (annotationPillPointer && annotationPillPointer.id === event.pointerId) {
+      annotationPillPointer = null;
+      return;
+    }
     if (!bandDrag || event.pointerId !== bandDrag.id) return;
     const drag = bandDrag;
     bandDrag = null;
@@ -2571,6 +3066,16 @@ export function createNoteChart({
     setNoteDate(dateKey) {
       state.noteDate = dateKey || "";
       refreshNoteStarCurrent();
+    },
+    setAnnotations(list) {
+      state.barAnnotations = normalizeBarAnnotations(list);
+      scheduleVap();
+    },
+    getAnnotations() {
+      return cloneBarAnnotations(state.barAnnotations);
+    },
+    getAnnotationPills() {
+      return annotationPills.map((pill) => ({ ...pill }));
     },
     refreshNoteStars() {
       buildNoteStars();
