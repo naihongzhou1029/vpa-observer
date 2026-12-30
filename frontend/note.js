@@ -5,7 +5,8 @@ import {
   formatChartRangeCore,
   formatChartRangeToken,
   parseChartRangeText,
-} from "./chart-range.js?v=20261230ag";
+} from "./chart-range.js?v=20261230ai";
+import { nextParagraphOffset } from "./note-caret.js?v=20261230ai";
 
 (() => {
   const SYMBOL_RE = /^[A-Z0-9^][A-Z0-9._^=-]{0,31}$/;
@@ -14,7 +15,7 @@ import {
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261230ag";
+  const VERSION = "20261230ai";
   const CHART_PREF_KEY = "vpa-note-chart";
   const CHART_LOCK_PREF_KEY = "vpa-note-chart-locked";
   const MODE_PREF_KEY = "vpa-note-mode";
@@ -68,7 +69,6 @@ import {
     editorHost: document.getElementById("note-editor"),
     fallback: document.getElementById("note-fallback"),
     imageInput: document.getElementById("note-image-input"),
-    hint: document.getElementById("note-hint"),
     stats: document.getElementById("note-stats"),
     toast: document.getElementById("note-toast"),
     chartPane: document.getElementById("note-chart-pane"),
@@ -1696,6 +1696,18 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     el.fallback.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  // 純文字備援的原樣插入，規則與編輯器的 insertVerbatim() 相同：不補換行，游標移到圖後的下一段
+  function insertVerbatimIntoFallback(text) {
+    const ta = el.fallback;
+    const pos = ta.selectionEnd ?? ta.value.length;
+    ta.value = ta.value.slice(0, pos) + text + ta.value.slice(pos);
+    const caret = nextParagraphOffset(ta.value, pos + text.length);
+    ta.selectionStart = caret;
+    ta.selectionEnd = caret;
+    ta.focus();
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
   function blobToDataUrl(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -1742,15 +1754,22 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     return encoded;
   }
 
-  async function insertImageBlob(blob, label = "貼圖") {
+  // verbatim 只給線圖「使用」：原樣插在游標處、不自動補換行（要不要分段由使用者決定）；
+  // 貼上與拖放的圖片仍各自獨立成段
+  async function insertImageBlob(blob, label = "貼圖", { verbatim = false } = {}) {
     if (!blob) return;
     setStatus("saving", "圖片壓縮中…");
     try {
       const dataUrl = await compressImageBlob(blob);
       const alt = String(label || "貼圖").replace(/[\[\]\n]/g, " ").trim() || "貼圖";
       const md = `![${alt}](${dataUrl})`;
-      if (usingFallback) insertIntoFallback(`\n\n${md}\n\n`);
-      else if (editorApi) editorApi.insert(md);
+      if (usingFallback) {
+        if (verbatim) insertVerbatimIntoFallback(md);
+        else insertIntoFallback(`\n\n${md}\n\n`);
+      } else if (editorApi) {
+        if (verbatim) editorApi.insertVerbatim(md);
+        else editorApi.insert(md);
+      }
       showToast("圖片已壓縮並嵌入筆記");
     } catch (err) {
       showToast(`圖片處理失敗：${err.message}`);
@@ -1759,7 +1778,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     }
   }
 
-  // 線圖快照兩個出口：「使用」把目前畫面貼到筆記游標所在處（走與貼上圖片相同的壓縮嵌入流程），
+  // 線圖快照兩個出口：「使用」把目前畫面原樣插到筆記游標所在處（走與貼上圖片相同的壓縮嵌入流程，但不補換行），
   // 「複製」把同一張圖以 PNG 原始解析度寫入剪貼簿，供其他工具後製
   function chartReadyForCapture() {
     if (!chartApi || chartCaptureBusy || chartLoading) return false;
@@ -1832,7 +1851,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
         showToast("線圖快照產生失敗");
         return;
       }
-      await insertImageBlob(blob, `${symbol}線圖`);
+      await insertImageBlob(blob, `${symbol}線圖`, { verbatim: true });
       // 手機版線圖是全螢幕覆蓋層，貼入後關閉它讓使用者直接看到圖在內文裡的位置
       if (isMobileLayout()) closeChartOverlay();
     } finally {

@@ -438,3 +438,7 @@ if FRONTEND_DIR.exists():
     @app.get("/note", include_in_schema=False)
     def serve_note_editor() -> FileResponse:
         return FileResponse(str(FRONTEND_DIR / "note.html"))
+
+    @app.get("/help", include_in_schema=False)
+    def serve_help() -> FileResponse:
+        return FileResponse(str(FRONTEND_DIR / "help.html"))

@@ -18,7 +18,8 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   chartRangeTokenAtOffset,
   findChartRangeTokens,
-} from "./chart-range.js?v=20261230ag";
+} from "./chart-range.js?v=20261230ai";
+import { nextParagraphOffset } from "./note-caret.js?v=20261230ai";
 
 const HEADING_RE = /^(#{1,6})(?:[ \t]+|$)/;
 const BULLET_RE = /^([ \t]*)([-*+])([ \t]+)/;
@@ -204,8 +205,6 @@ function overlapsBlocked(blocked, from, to) {
 }
 
 function scanInline(text, base, blocked, out, touched, covers) {
-  if (text.length > LARGE_LINE) return;
-
   const pushPair = (from, to, innerFrom, innerTo, className) => {
     if (touched(from, to) || overlapsBlocked(blocked, from, to)) return false;
     out.push(hiddenRange(from, innerFrom), hiddenRange(innerTo, to));
@@ -229,6 +228,10 @@ function scanInline(text, base, blocked, out, touched, covers) {
     );
     blocked.push([from, to]);
   }
+
+  // 圖片已處理完；其餘行內標記在超長行（多半是整串 Base64）上略過，避免大量正規表示式掃描。
+  // 行內圖片不受此限制：原樣插在文字後的 Base64 圖會落在超長行上，仍須渲染成圖。
+  if (text.length > LARGE_LINE) return;
 
   BR_RE.lastIndex = 0;
   while ((match = BR_RE.exec(text))) {
@@ -798,6 +801,25 @@ export function createNoteEditor({ parent, value = "", onChange, onChartRangeJum
     view.focus();
   }
 
+  // 原樣插入（線圖「使用」）：不補任何換行，要不要分段由使用者自己決定；
+  // 游標移到插入點之後的下一段，而不是停在圖的正後方。
+  function insertVerbatim(text) {
+    const current = view.state;
+    const pos = current.selection.main.to;
+    const doc = current.doc.toString();
+    const caret = nextParagraphOffset(
+      doc.slice(0, pos) + text + doc.slice(pos),
+      pos + text.length
+    );
+    view.dispatch({
+      changes: { from: pos, to: pos, insert: text },
+      selection: { anchor: caret },
+      // 圖通常很高：讓圖的頂端對齊可視區頂端，游標所在的下一段就在圖下方
+      effects: EditorView.scrollIntoView(pos, { y: "start" }),
+    });
+    view.focus();
+  }
+
   return {
     view,
     getValue: () => view.state.doc.toString(),
@@ -808,6 +830,7 @@ export function createNoteEditor({ parent, value = "", onChange, onChartRangeJum
       });
     },
     insert: (text) => insertBlock(text),
+    insertVerbatim: (text) => insertVerbatim(text),
     focus() {
       view.focus();
     },

@@ -309,6 +309,13 @@ button, input, select {
   background: transparent;
 }
 
+/* 說明頁連結：套用 .btn 外觀的 <a> 需要置中與去底線 */
+.help-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .tf-group {
   display: flex;
   background: var(--bg-main);

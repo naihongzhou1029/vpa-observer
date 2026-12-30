@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="description" content="VPA-Observer 完整操作說明：代號查詢、主畫面操作、VPA 量能標記、可視範圍分價量表、單根 K 棒分價量、價位帶量能來源、觀察清單、投資筆記編輯器、時間區間連結、線圖快照與匯出。本頁為純 HTML 靜態文件，可供 AI 直接閱讀。" />
+  <title>操作說明 · VPA-Observer</title>
+  <link rel="icon" type="image/png" href="/static/icon.png" />
+  <link rel="apple-touch-icon" href="/static/icon.png" />
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #111827;
+      --border: #243047;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --accent-dim: rgba(56, 189, 248, 0.12);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "PingFang TC", sans-serif;
+      font-size: 16px;
+      line-height: 1.75;
+    }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 28px 20px 64px; }
+    header.top {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; }
+    .brand img { width: 34px; height: 34px; border-radius: 8px; }
+    .back-link {
+      color: var(--accent); text-decoration: none; border: 1px solid var(--border);
+      background: var(--accent-dim); border-radius: 8px; padding: 6px 14px; font-size: 14px;
+    }
+    .back-link:hover { border-color: var(--accent); }
+    h1 { font-size: 30px; margin: 28px 0 8px; }
+    h2 { font-size: 22px; margin: 40px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    h3 { font-size: 17px; margin: 22px 0 6px; }
+    p, li { color: #d1d5db; }
+    .lede { color: var(--muted); font-size: 17px; }
+    nav.toc {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px 20px; margin: 20px 0 8px;
+    }
+    nav.toc .toc-title { font-weight: 700; margin-bottom: 6px; }
+    nav.toc ol { margin: 0; padding-left: 22px; }
+    nav.toc a { color: var(--accent); text-decoration: none; }
+    nav.toc a:hover { text-decoration: underline; }
+    a { color: var(--accent); }
+    code {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 5px;
+      padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em;
+    }
+    table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 15px; }
+    th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; vertical-align: top; }
+    th { background: var(--panel); }
+    ul, ol { padding-left: 24px; }
+    li { margin: 4px 0; }
+    .note {
+      background: var(--accent-dim); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 16px; margin: 14px 0;
+    }
+    .note strong { color: var(--accent); }
+    kbd {
+      background: var(--panel); border: 1px solid var(--border); border-bottom-width: 2px;
+      border-radius: 5px; padding: 0 6px; font-family: inherit; font-size: 0.88em;
+    }
+    @media (max-width: 640px) {
+      body { font-size: 15px; }
+      h1 { font-size: 24px; }
+      .wrap { padding: 18px 14px 48px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div class="brand">
+        <img src="/static/icon.png" alt="" />
+        <span>VPA-Observer 操作說明</span>
+      </div>
+      <a class="back-link" href="/">← 回到看盤介面</a>
+    </header>
+
+    <h1>VPA-Observer 操作說明</h1>
+    <p class="lede">台美股量價分析（VPA）與可視範圍分價量表（VAP）看盤系統，基於 Anna Coulling《A Complete Guide To Volume Price Analysis》的量價理論設計。這頁是完整的介面操作手冊：畫面上的常駐說明文字已移除，手冊統一收在這一頁；本頁是純 HTML 靜態文件（路徑 <code>/help</code>），用瀏覽器或 AI 工具直接抓取即可閱讀全文。</p>
+
+    <nav class="toc" aria-label="目錄">
+      <div class="toc-title">目錄</div>
+      <ol>
+        <li><a href="#routes">頁面與路徑</a></li>
+        <li><a href="#symbol">代號查詢格式</a></li>
+        <li><a href="#main">主畫面操作</a></li>
+        <li><a href="#vpa">VPA 量能與標記</a></li>
+        <li><a href="#vap">可視範圍分價量表（VAP）</a></li>
+        <li><a href="#single-bar">單根 K 棒分價量</a></li>
+        <li><a href="#price-band">價位帶量能來源</a></li>
+        <li><a href="#watchlist">觀察清單</a></li>
+        <li><a href="#notes">投資筆記</a></li>
+        <li><a href="#note-chart">筆記頁線圖</a></li>
+        <li><a href="#range-links">時間區間連結</a></li>
+        <li><a href="#export">筆記匯出</a></li>
+        <li><a href="#data">資料來源與同步排程</a></li>
+        <li><a href="#shortcuts">快捷鍵總表</a></li>
+        <li><a href="#faq">常見問題</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="routes">頁面與路徑</h2>
+    <table>
+      <tr><th>路徑</th><th>內容</th></tr>
+      <tr><td><code>/</code></td><td>主看盤介面：K 線圖、觀察清單、VAP、投資筆記圖示與預覽。</td></tr>
+      <tr><td><code>/note?symbol=2330.TW&amp;date=2026-10-07&amp;market=TW</code></td><td>投資筆記編輯頁（左編輯器、右即時線圖）。由主畫面圖示或右鍵選單開啟時自動帶上代號、日期、市場與目前的可見時間窗；日期下拉可切換同標的的其他日期。</td></tr>
+      <tr><td><code>/help</code></td><td>本說明頁。主畫面右上角有「說明」按鈕，筆記頁頁尾也有「操作說明」連結。</td></tr>
+    </table>
+
+    <h2 id="symbol">代號查詢格式</h2>
+    <p>查詢框支援代號與公司名稱模糊搜尋（輸入一個字到全名都可以，鍵盤上下鍵選擇、點擊載入）。系統底層串接 Yahoo Finance 行情資料：</p>
+    <table>
+      <tr><th>標的類型</th><th>輸入範例</th><th>說明</th></tr>
+      <tr><td>台股個股／ETF</td><td><code>2330</code>、<code>0050</code>（自動補 <code>.TW</code>／<code>.TWO</code>）、<code>2330.TW</code></td><td>純數字代號自動探測上市（<code>.TW</code>）與上櫃（<code>.TWO</code>）。</td></tr>
+      <tr><td>公司名稱</td><td><code>帆宣</code>、<code>帆</code>、<code>宣</code></td><td>支援台股公司中英文雙語名稱與部分字元模糊搜尋，如輸入 <code>帆</code> 會列出帆宣、君帆、弘帆等。</td></tr>
+      <tr><td>美股個股／ETF</td><td><code>NVDA</code>、<code>MU</code>、<code>SPY</code>、<code>SOXX</code>，或 <code>NVIDIA</code></td><td>代號或公司名稱皆可。</td></tr>
+      <tr><td>市場指數</td><td><code>^TWII</code>、<code>^SOX</code>、<code>^GSPC</code>、<code>^IXIC</code>、<code>^DJI</code></td><td>指數類代號必須加 <code>^</code> 前綴。</td></tr>
+    </table>
+
+    <h2 id="main">主畫面操作</h2>
+    <h3>週期與顯示切換</h3>
+    <ul>
+      <li>週期切換：<code>5m</code>、<code>15m</code>、<code>60m</code>、日K、週K、月K。週K 與月K 由日K 依市場時區即時聚合。</li>
+      <li>「台股紅漲」按鈕切換台股紅漲綠跌／國際綠漲紅跌配色。</li>
+      <li>量的單位（量／金額）：切換後量柱、均量、量比與分價量全部改用該單位計算。個股預設股數、大盤 <code>^TWII</code> 預設成交金額（元）。</li>
+      <li>分價量表格數：24／40／60 格，影響右側 VAP 與單根分價量的分桶數。</li>
+      <li>右上角核取方塊：投資筆記（圖示與 Hover 預覽）、VPA 標記、VAP（右側分價量表）三者可分別開關，偏好存在瀏覽器本機。</li>
+    </ul>
+    <h3>圖表平移、縮放與載入更早資料</h3>
+    <ul>
+      <li>拖曳平移、滾輪縮放；焦點不在輸入框時，按 <kbd>←</kbd>／<kbd>→</kbd> 把可見範圍逐根往過去／未來平移一格（寬度不變，按住可連續平移）。</li>
+      <li>桌機按住 <kbd>Alt</kbd>（macOS 為 <kbd>Option</kbd>）滾輪時，暫時關閉滾輪水平平移，只保留垂直滾動縮放 K 棒寬度，用來濾掉觸控板斜滑混入的水平位移；放開即恢復。</li>
+      <li>把圖拖到最左緣會出現青色載入線與「‹」按鈕，點擊後往前補入更早的 K 棒且不移動目前視窗。</li>
+      <li>切換週期或代號時會保留原可見範圍的時間中心與根數定位，必要時自動往前補頁；新週期涵蓋不到該時間時停在最早可用範圍。</li>
+    </ul>
+    <h3>定位區間與同步</h3>
+    <ul>
+      <li>週期切換旁的「📅 定位區間」開啟對話框：用日曆選起訖日期，或直接在文字欄輸入區間，兩邊會互相同步；有最近一月／三月／半年／今年以來快捷鈕。定位後也可把區間文字複製到剪貼簿，貼進投資筆記當定位標記。</li>
+      <li>右上角同步按鈕顯示目前標的的最後同步時間，格式為 <code>同步：YYYY/MM/DD,HH:MM</code>；點擊立即同步目前標的，尚未同步過的標的顯示「尚未同步」。</li>
+    </ul>
+
+    <h2 id="vpa">VPA 量能與標記</h2>
+    <ul>
+      <li>每根 K 棒計算相對 20 期均量（<code>vol_ma20</code>）的量比，並畫出白色虛線 20MA 均量折線。量比 = 當根成交量 ÷ 20 期平均成交量；幅比 = 當根 |收 − 前收| ÷ 20 期平均 |收 − 前收|（含跳空；首根以 |收 − 開| 代替），圖例上的「量比」「幅比」有 tooltip 說明定義。</li>
+      <li>底部量柱依量能等級著色：超大量（2.0x 以上）、高量（1.3 至 2.0x）、均量（0.7 至 1.3x）、縮量（低於 0.7x），無量能來源的區段顯示「無資料」色。符號說明列在側欄底部。</li>
+      <li>VPA 標記只標示量價背離：🐢 量大價滯（量比 1.5x 以上，且量比達幅比的 1.5 倍以上，即「成交量放大、收盤淨變動跟不上」）。量比與幅比同步變大的量價齊揚 K 棒不標記。</li>
+    </ul>
+
+    <h2 id="vap">可視範圍分價量表（VAP）</h2>
+    <ul>
+      <li>右側 VAP 量條隨畫面縮放與平移即時重算「目前可視區間」的價格成交量分佈（格數 24／40／60）。</li>
+      <li>自動標示控制點 <code>POC</code>（成交量最大的價格格）與 70% 價值區間 <code>VA70%</code>（從 POC 往上下逐格納入成交量較大的相鄰格，直到涵蓋約 70% 總量所得的 [下限 − 上限]）。</li>
+      <li>估算性質：VAP 以日 K 高低價的三角權重分配成交量，是合理估計而非逐筆真實價量；調整可見範圍即改變格寬與歸因，看總量與分布形狀即可。</li>
+    </ul>
+
+    <h2 id="single-bar">單根 K 棒分價量</h2>
+    <ul>
+      <li>選取：桌機單擊、手機雙擊任一根 K 棒。選取後整張圖壓上半透明黑色遮罩，所選 K 棒以藍框標示，右側高亮面板顯示該根自己的分價量、POC 與 VA70%；再點同一根、單擊空白處或按 <kbd>Esc</kbd> 取消（選取期間遮罩下的十字線仍可移動查價）。</li>
+      <li>格數與細刻度：沿用 VAP 設定的 24／40／60 格，但價格範圍縮小到該根 K 棒自己的最高至最低價，因此每格價格步長會比可視範圍 VAP 細很多（例如 <code>^TWII</code> 某根日 K 高低差約 2,599 點、40 格時每格約 65 點，是正常現象）。變更格數會以新格數重算目前選取的 K 棒；切換代號、週期、關閉 VAP 或重新載入資料會自動取消選取。</li>
+      <li>游標吸附：選取狀態下，游標進入高亮面板對應的價格區間時，水平十字線吸附到最近的分價量格位，右側價格軸改顯示該格中價，面板對應列高亮，摘要末尾（<code>VA70% [...]</code> 之後）附加該格成交量與買盤比例（例如 <code>20.5萬（買 65%）</code>，其餘 35% 為賣盤）；不顯示價位區間，也不跟著游標移動。游標離開該區間回到一般自由查價，附加資訊消失。</li>
+      <li>買盤比例以來源 K 棒收盤不低於開盤（上漲 K 棒）的成交量佔該格總量計算，其餘視為賣盤；日 K 先以盤中方向分類彙總，因此是方向性估算而非逐筆內外盤。</li>
+      <li>分價量來源：日 K 依序採用同日 <code>5m</code>、<code>15m</code>、<code>60m</code> 盤中 K 棒彙總；週 K／月 K 以該週期內的日 K 彙總；<code>15m</code>、<code>60m</code> 優先以同日 <code>5m</code> 子棒彙總。沒有任何盤中明細時（例如超過盤中資料保存年限）才以單根 OHLC 三角模型估算，標示「單根估算」，面板以中性灰色顯示、不拆買賣盤比例，避免整根單色被誤讀為全買或全賣。各來源合計與該 K 棒成交量不同時會按比例縮放，讓分價量總量對齊該根 K 棒。</li>
+    </ul>
+
+    <h2 id="price-band">價位帶量能來源</h2>
+    <p>看「某個價位帶的量從哪些日子來」，與單根分價量互為鏡像：單根看一天的量分布到哪些價位，價位帶看一個價位帶的量來自哪些日子。投資筆記頁右側線圖同步支援同一套操作。</p>
+    <ul>
+      <li>選取：在右側 VAP 量條上點選一格、拖曳選一帶（預設吸附格界，按住 <kbd>Alt</kbd> 才自由價格）；選中後可拖上緣與下緣改寬、拖中間搬移。再單擊同格、雙擊色帶或按 <kbd>Esc</kbd> 取消；換代號、換週期或關閉 VAP 自動清除，只換格數保留價格帶，平移或縮放圖表後依新可見範圍自動重算。價格帶只攔截點在量條本身的點擊，量條左側的 K 棒點擊仍歸單根分價量。</li>
+      <li>底部量區：有貢獻的 K 棒量柱由底部疊上該日落入帶內的貢獻量段，段落用打亮的量能等級色，其餘部分用同色系低透明度底色；連續進帳組合併虛線框；最大單日以旗標標出佔總量的比例；帶內總量與買盤直接標在主圖價位帶下緣下方（佔比與絕對量並列，方便跨價位帶比較買盤絕對值，絕對量以顯示的整數百分比乘總量計算）；買盤佔比以收漲日進帳量佔帶內總量計算，只作總量層級的彙總參考。非進帳量柱與主圖 K 棒由遮罩壓暗，只留進帳日亮色。</li>
+      <li>價位帶與單根分價量互斥，選取任一方會取消另一方。</li>
+    </ul>
+
+    <h2 id="watchlist">觀察清單</h2>
+    <ul>
+      <li>依台股（TW）與美股（US）分區顯示最新收盤價與漲跌幅；右上角拖曳把手（<code>≡</code>）可拖曳排序，順序寫入資料庫後重新整理仍保留。</li>
+      <li>篩選列可多選無／紅／黃／綠／藍標籤過濾（未選取顯示全部）。</li>
+      <li>加入自選：查詢框輸入後按「+ 自選」或 <kbd>Shift</kbd>+<kbd>Enter</kbd>。篩選有選顏色、沒有選「無」，且清單中沒有任何無標籤項目時，新項目自動套用篩選中的顏色（多選時套第一個顏色）；其餘情形不自動套色。重複加入既有標的只同步資料，不更動既有標籤。</li>
+      <li>移除（右下角 <code>×</code>）：會先跳確認說明移除效果（停止累積每日 5m 資料、資料庫歷史不刪除），確認後才移除。</li>
+    </ul>
+
+    <h2 id="notes">投資筆記</h2>
+    <h3>開啟方式</h3>
+    <ul>
+      <li>桌機：蠟燭下方的筆記圖示 Hover 顯示 Markdown 預覽（碰到視窗右緣會翻到左側、碰到下緣會翻到上方），點擊圖示或預覽開啟編輯器；在圖上按右鍵可直接選「編輯投資筆記」或「刪除投資筆記」（週／月 K 視窗內有多篇時選單操作最新一篇並在標題提示）。圖示字元以該篇筆記開頭的 Emoji 為準（開頭的 Markdown 記號會被略過），沒有 Emoji 時預設 ✏️；在編輯器改掉開頭的 Emoji 後，存檔完成時線圖圖示同步更新。右上角「投資筆記」核取方塊關閉時仍可在圖上按右鍵編輯，動作會自動把顯示打開。</li>
+      <li>手機與觸控裝置：不顯示 Hover 預覽，點圖示直接開全文；週 K／月 K 的聚合圖示會開啟最新一篇。行動版保留按住看價手勢，不提供右鍵選單。</li>
+      <li>筆記以股票為單位存成 Markdown 檔案（<code>data/notes/2330.TW.md</code>、<code>data/notes/NVDA.md</code>），每個日期是一個第一階標題（<code># 2026-10-07</code>），內文建議從 <code>##</code> 開始。</li>
+    </ul>
+    <h3>編輯器</h3>
+    <ul>
+      <li>「預覽」與「原文」兩種模式：預覽模式把項目符號、標題、粗體、斜體、刪除線、行內程式碼、引用、分隔線、待辦清單與圖片即時渲染成所見即所得（輸入 <code>- </code> 立即變成項目符號）；把游標移到語法上（或用方向鍵／<kbd>Home</kbd> 進到行首）會暫時還原該段原始 Markdown。「原文」模式顯示原始語法。</li>
+      <li>自動儲存：停止輸入約 0.9 秒後存檔，<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>S</kbd> 立即儲存。<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>B</kbd> 粗體、<kbd>I</kbd> 斜體、<kbd>U</kbd> 底線（<code>&lt;u&gt;</code> 標籤）、<kbd>K</kbd> 連結；選取文字後按 <code>[</code>、<code>]</code> 包上括號、按 <code>_</code> 包底線、按 <code>*</code> 包斜體（粗體以 <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>B</kbd> 或工具列包覆）。工具列另有 H2、H3、刪除線、行內程式碼、清單、待辦、引用、分隔線、連結、「📅 區間」與圖片按鈕。</li>
+      <li>貼圖：貼上剪貼簿圖片或把圖片拖進編輯器，會自動縮圖到最長邊 1600 px、轉 WebP／JPEG 後以 Base64 內嵌。預覽模式下圖片本身是一個單位：點擊選取整張圖（藍框）、方向鍵跳過它、<kbd>Backspace</kbd>／<kbd>Delete</kbd> 整張刪除，游標碰到圖片也不露出 Base64 原始碼（「原文」模式仍顯示原始 Markdown）。圖片不會出現在圖表 Hover 預覽中，只顯示張數。</li>
+      <li>版本衝突保護：同一篇筆記在兩個分頁同時修改時，後儲存的一方會收到提示，可選擇「載入最新版本」或「仍要覆蓋」，不會默默覆蓋。</li>
+      <li>頁首「其他日期」下拉可切換同標的的其他日期筆記；右上角「匯出」匯出這篇筆記（見下方「筆記匯出」）。頁尾顯示字數、圖片張數與檔案大小，超過 8 MB 時以提醒色標示。</li>
+    </ul>
+
+    <h2 id="note-chart">筆記頁線圖</h2>
+    <p>與主看盤頁共用相同的 K 線資料，佔視窗右側 72%（筆記 28%），方便邊寫邊對照，不需要把線圖貼進筆記。</p>
+    <ul>
+      <li>週期切換（5m／15m／60m／日K／週K／月K）、拖曳平移、滾輪或雙指縮放、<kbd>←</kbd><kbd>→</kbd> 逐根平移（鎖定頁面時停用）、點擊 K 棒看單根分價量、在 VAP 量條上拖曳選價位帶，全部與主畫面一致（含右側分價量、POC 與 VA70%）。</li>
+      <li>由主畫面開啟筆記時，右側線圖沿用主畫面當下的週期與可見時間窗（含小數格位與右側空白），不管點選的是該範圍內的哪一天；在筆記頁切換週期或同步時也保留同一段時間窗（以新週期 K 棒對應起訖日期），時間窗起點早於最近 1200 根時自動往前補頁涵蓋。直接開啟筆記頁或舊連結未帶時間窗時，維持以筆記日期置中的視窗。</li>
+      <li>有筆記的 K 棒下方顯示與主畫面相同的圖示（目前開啟的圖示有外框）；點擊圖示會先儲存目前編輯，再直接在左側切換該日期筆記（儲存失敗或版本衝突時中止切換）。桌機在圖上按右鍵開啟與主看盤頁相同的選單：編輯先儲存再切換，刪除先確認並等待目前編輯儲存完成，刪的是目前開啟的筆記時左側隨即清空為同日期的空白新筆記且不會被自動存檔救回；無筆記的日期刪除選項停用。手機版以全螢幕覆蓋層操作線圖，不提供右鍵選單。</li>
+      <li>加註標籤：游標覆蓋到任一根 K 棒本體時（價格區看蠟燭與影線、量區看量柱本身；停在欄位空白處不算）才浮現深灰候選標籤——價格區為開、高、低、收四個價格（指數類標「點」、其餘標「元」），量區為成交量與日期；點一下亮起青框表示已加註，再點一次取消（不用核取方塊，只以亮暗代表啟用）。加註依 K 棒時間與週期記在該篇筆記的額外 <code>annotations</code> 欄位（不在內文，存檔時以專用註解區塊放在日期區段末尾，編輯器與預覽都不顯示），隨內文一起自動儲存；標籤以引線連到對應價格點或量柱頂端，多顆標籤互相擠開時仍依價格高至低排列；加註標籤畫在投資筆記圖示之上，游標移開仍常駐顯示。</li>
+      <li>「🔓 鎖定頁面」：開啟後鎖住目前的時間窗與 K 棒寬度（拖曳平移、滾輪與雙指縮放、座標軸拖曳停用；十字線查價、單根分價量、價位帶與加註仍可操作），鎖定狀態記在瀏覽器偏好。</li>
+      <li>「📋 複製」：把目前線圖畫面（時間窗、價位帶與進帳標註、已加註標籤、圖例與右側讀值，不含圖上的投資筆記圖示）以 PNG 原始解析度寫入剪貼簿，供其他工具後製。</li>
+      <li>「⬅️ 使用」：把同一快照直接貼到筆記游標所在處（經既有的圖片壓縮流程，非選取文字時插入點在選取之後、選取文字本身保留）。插入不自動補任何換行，要分段請自己加；插入完成後游標自動移到圖後的下一段文字。</li>
+      <li>手機版按工具列的「📈 線圖」開啟全螢幕線圖，關閉後回到編輯器。</li>
+    </ul>
+
+    <h2 id="range-links">時間區間連結</h2>
+    <ul>
+      <li>內文中合法的時間區間會顯示成有底色邊框的可點標記，雙擊（或 <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+點擊）把右側線圖定位到該區間：起點早於已載入範圍時自動往前補頁（每頁 1200 根、最多 20 頁），區間內沒有交易日時就近停在最近一根，完全超出資料時提示已載入的日期範圍。日期不存在或起訖顛倒時只是一般文字、不可點。主畫面圖表 Hover 筆記預覽裡的區間標記也可直接點擊跳轉（在主畫面開定位對話框）。</li>
+      <li>正式寫法是標準 Markdown 連結：<code>[2024-04-24~2025-07-18](#vpa-chart?from=2024-04-24&amp;to=2025-07-18)</code>，在 GitHub 與匯出檔裡讀起來就是普通連結。手寫別名：簡潔的 <code>[2024-04-24~2025-07-18]</code>（日期也接受 <code>[2024/04/24-2025/07/18]</code>）與 WikiLink 外觀的 <code>[[2024-04-24~2025-07-18]]</code>，三種在本系統效果相同。分隔符接受 <code>~</code>、全形 <code>〜</code>、<code>..</code>、<code>→</code>、<code>至</code>、<code>-</code> 等；只有「兩個真實存在、且起日不晚於迄日」的區間才有效。</li>
+      <li>插入：工具列「📅 區間」開啟對話框（日曆選日期＋文字輸入雙向同步，可選插入格式，游標落在既有區間上時整段替換），插入後立即定位；線圖標題列「📅 定位」只跳圖、不改內文；主畫面「📅 定位區間」開同款對話框（另可複製區間文字貼進筆記）。</li>
+    </ul>
+
+    <h2 id="export">筆記匯出</h2>
+    <ul>
+      <li>HTML 單檔（手機推薦）：直接下載自包含 HTML，圖片皆內嵌為 <code>data:</code> 位址、樣式內嵌，無外部相依、離線可開，依螢幕寬度排版並跟隨系統深淺色，家人用手機瀏覽器打開即可閱讀，圖片可 pinch 縮放。</li>
+      <li>PDF（直式／橫式 A4）：會先存檔目前編輯，依圖片比例標出建議方向後選直式或橫式，再以列印版面（代號與名稱標題、日期、白底黑字、內嵌圖片完整保留；橫式時收緊標題區並限制圖片高度避免大片留白）開啟瀏覽器列印，在瀏覽器列印畫面選「Save as PDF」存檔分享。注意：不要使用系統列印對話框（macOS 未選印表機時該對話框的 PDF 按鈕會被停用）；Chrome 列印畫面本身沒有方向選項，方向由匯出前在頁面內選定。</li>
+      <li>兩者建議檔名皆為「代號 名稱 投資筆記 日期」（台股雙語名只取中文段）；沒有內容的日期與版本衝突時不會匯出。</li>
+    </ul>
+
+    <h2 id="data">資料來源與同步排程</h2>
+    <div class="note"><strong>估算提醒：</strong>可視範圍 VAP、價位帶歸因與單根分價量（無盤中明細時）都以日 K 高低價三角權重估算，非逐筆真實價量，看分布形狀與總量即可，不必糾結單日小數差異。</div>
+    <ul>
+      <li>行情底層串接 Yahoo Finance（另有 FinMind 台股日資料）、證交所／櫃買中心名稱資料，資料以 SQLite 本地快取。</li>
+      <li>量單位：個股預設成交股數（金額以股數乘收盤價估算，FinMind 日資料用其成交金額）；大盤 <code>^TWII</code> 預設金額（證交所 <code>FMTQIK</code> 全市場成交金額，盤中以當日官方總額依量比例分配），Yahoo 張數保留為次單位。針對 Yahoo 缺漏成交量的指數，<code>^TWII</code> 透過 <code>FMTQIK</code> 補齊成交量（補不到的日資料退回 Yahoo 張數乘 1000 估算），<code>^SOX</code> 以 <code>SOXX</code> 同週期成交量回填。</li>
+      <li>自動同步排程（APScheduler，依台北與紐約時區）：交易時段自動盤中與盤後同步；留在觀察清單的代號每天持續累積 5m K 棒（移除後停止累積、歷史不刪除）；每週日凌晨 3 點把全觀察清單最近 60 天的 5m 資料重新抓取覆寫，修補停機或同步失敗造成的缺口。</li>
+    </ul>
+
+    <h2 id="shortcuts">快捷鍵總表</h2>
+    <table>
+      <tr><th>快捷鍵</th><th>作用</th><th>適用範圍</th></tr>
+      <tr><td><kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>聚焦代號查詢框</td><td>主畫面</td></tr>
+      <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>把查詢框內容加入自選</td><td>主畫面</td></tr>
+      <tr><td><kbd>←</kbd>／<kbd>→</kbd></td><td>可見範圍逐根平移（寬度不變）</td><td>主畫面與筆記頁線圖（焦點不在輸入框／編輯器時）</td></tr>
+      <tr><td><kbd>Alt</kbd>+滾輪</td><td>只縮放 K 棒寬度，暫停滾輪水平平移</td><td>主畫面（桌機）</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>取消單根分價量／價位帶選取；關閉彈出層</td><td>主畫面與筆記頁線圖</td></tr>
+      <tr><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>S</kbd></td><td>立即儲存筆記（平時停止輸入約 0.9 秒自動存）</td><td>筆記編輯器</td></tr>
+      <tr><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>B</kbd>／<kbd>I</kbd>／<kbd>U</kbd>／<kbd>K</kbd></td><td>粗體／斜體／底線／連結</td><td>筆記編輯器</td></tr>
+      <tr><td><code>[</code>、<code>]</code>、<code>_</code>、<code>*</code></td><td>選取文字後包上括號／底線／斜體</td><td>筆記編輯器</td></tr>
+      <tr><td><kbd>Backspace</kbd>／<kbd>Delete</kbd></td><td>整張刪除已選取的圖片</td><td>筆記編輯器（預覽模式）</td></tr>
+    </table>
+
+    <h2 id="faq">常見問題</h2>
+    <h3>圖上只看到成交量柱，K 線不見了？</h3>
+    <p>多半是在右側價格軸上拖曳或滾輪掃過軸，把價格軸從自動縮放切成了手動範圍，之後換代號只換資料、不重算刻度，K 線因此落在畫面外（成交量走獨立刻度所以照常）。在右側價格軸雙擊即可回到自動縮放，K 線與 VAP 會立刻恢復。</p>
+    <h3>點了區間連結卻停在別的日期？</h3>
+    <p>起點早於已載入範圍時系統會自動往前補頁（每頁 1200 根、最多 20 頁）；區間內沒有交易日時就近停在最近一根；完全超出已載入資料時會提示實際涵蓋的日期範圍。用日期下拉或往左拖圖載入更早資料後再定位一次即可。</p>
+    <h3>筆記圖示為什麼不是鉛筆？</h3>
+    <p>圖示字元以該篇筆記開頭的 Emoji 為準（開頭的 Markdown 記號會略過），改掉筆記開頭的 Emoji 並存檔後，線圖圖示會同步更新；沒有 Emoji 時顯示預設的 ✏️。</p>
+    <h3>兩分頁同時改同一篇筆記會怎樣？</h3>
+    <p>後儲存的一方會收到版本衝突提示，可選「載入最新版本」或「仍要覆蓋」，不會默默互相覆蓋。</p>
+    <h3>為什麼分價量看起來像估算值？</h3>
+    <p>本系統沒有逐筆成交資料，VAP 與價位帶歸因一律以日 K 高低價的三角權重估算（日 K 有盤中資料時會改用盤中 K 棒彙總）。調整可見範圍會改變格寬與歸因，看總量與分布形狀即可。</p>
+  </div>
+</body>
+</html>

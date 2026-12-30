@@ -2605,9 +2605,9 @@ export function createNoteChart({
       fromIdx = toIdx = nearest;
     }
 
-    // 可見範圍：區間貼齊畫面寬度，邊界對齊首尾 K 棒的欄位邊緣（邏輯座標的
-    // 整數界線），區間外前後各根不會露出半根；根數太少時補上下文，
-    // 避免一兩根蠟燭被拉到佔滿畫面
+    // 可見範圍：區間貼齊畫面寬度，邏輯範圍的兩端直接用窗口首尾 K 棒的索引——
+    // lightweight-charts 的可見邏輯範圍含兩端 K 棒本身，右端再加一會多露一根完整的；
+    // 根數太少時補上下文，避免一兩根蠟燭被拉到佔滿畫面
     let winFrom = fromIdx;
     let winTo = toIdx;
     if (winTo - winFrom + 1 < 10) {
@@ -2625,7 +2625,7 @@ export function createNoteChart({
       }
     }
     const visFrom = winFrom;
-    const visTo = winTo + 1;
+    const visTo = winTo;
     state.viewWindow = {
       from: state.bars[fromIdx].time,
       to: state.bars[toIdx].time,

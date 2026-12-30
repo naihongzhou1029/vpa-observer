@@ -2401,8 +2401,9 @@
     }
     clearBarSelection(false);
     clearBandSelection(false);
-    // 邊界對齊首尾 K 棒的欄位邊緣（邏輯座標整數界線），區間外前後各根不露半根
-    chart.timeScale().setVisibleLogicalRange({ from: winFrom, to: winTo + 1 });
+    // 邏輯範圍兩端直接用窗口首尾 K 棒的索引：可見邏輯範圍含兩端 K 棒本身，
+    // 右端再加一會多露一根完整的，區間外的前後各根都不露
+    chart.timeScale().setVisibleLogicalRange({ from: winFrom, to: winTo });
     buildNoteStars();
     scheduleNoteStarLayout();
     scheduleVapRedraw();
