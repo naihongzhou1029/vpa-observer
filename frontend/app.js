@@ -92,6 +92,20 @@
   const noteMenuSub = document.getElementById("note-menu-sub");
   const noteMenuEdit = document.getElementById("note-menu-edit");
   const noteMenuDelete = document.getElementById("note-menu-delete");
+  const btnChartRange = document.getElementById("btn-chart-range");
+  const chartRangeBackdrop = document.getElementById("chart-range-backdrop");
+  const chartRangeDialog = document.getElementById("chart-range-dialog");
+  const chartRangePresets = document.getElementById("chart-range-presets");
+  const chartRangeFrom = document.getElementById("chart-range-from");
+  const chartRangeTo = document.getElementById("chart-range-to");
+  const chartRangeText = document.getElementById("chart-range-text");
+  const chartRangePreview = document.getElementById("chart-range-preview");
+  const chartRangeError = document.getElementById("chart-range-error");
+  const chartRangeCancel = document.getElementById("chart-range-cancel");
+  const chartRangeApply = document.getElementById("chart-range-apply");
+  const chartRangeClose = document.getElementById("chart-range-close");
+  const chartRangeCopy = document.getElementById("chart-range-copy");
+  let chartRangeReturnFocus = null;
 
   const lgSymbol = document.getElementById("lg-symbol");
   const lgName = document.getElementById("lg-name");
@@ -1245,7 +1259,9 @@
     ctx.restore();
   }
 
-  // 總量與買盤佔比標籤：直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）。
+  // 總量與買盤標籤：直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）。
+  // 買盤佔比與絕對量並列，跨價位帶比較買盤絕對值時不必心算；
+  // 絕對量以顯示的整數百分比乘總量計算。
   // 必須在進帳量柱與進帳日 K 棒重畫（drawBandVolumeOverlay）之後才畫，否則標籤會被重畫的 K 棒蓋住。
   function drawBandTotalLabel(ctx, band, plotRight, total, buyShare) {
     if (total == null || !Number.isFinite(total)) return;
@@ -1260,8 +1276,11 @@
       total > 0 && buyShare != null && Number.isFinite(buyShare)
         ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
         : null;
+    const totalText = formatMetricValue(total);
     const label =
-      buyPct == null ? `總量 ${formatMetricValue(total)}` : `總量 ${formatMetricValue(total)}（買 ${buyPct}%）`;
+      buyPct == null
+        ? `總量 ${totalText}`
+        : `總量 ${totalText}（買 ${buyPct}%，${formatMetricValue(total * (buyPct / 100))}）`;
     const tw = ctx.measureText(label).width;
     const w = tw + 16;
     const h = fontPx + 8;
@@ -2160,6 +2179,380 @@
     return noteDateShortFormatter.format(parseNoteDate(dateStr));
   }
 
+  // ---------------- 時間區間定位：日曆＋文字輸入對話框與主圖跳轉 ----------------
+  // 語法解析與筆記頁共用 chart-range.js（以全域 VpaChartRange 取用，模組延遲
+  // 載入完成前若有人點按鈕，日期欄位仍可用下面的本地驗證兜底）。
+  const CHART_RANGE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+  function isChartRangeDateValue(value) {
+    if (!CHART_RANGE_DATE_RE.test(value || "")) return false;
+    const [year, month, day] = value.split("-").map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    return (
+      parsed.getUTCFullYear() === year &&
+      parsed.getUTCMonth() === month - 1 &&
+      parsed.getUTCDate() === day
+    );
+  }
+
+  function shiftChartRangeMonths(iso, months) {
+    const [year, month, day] = String(iso || "").split("-").map(Number);
+    const target = new Date(Date.UTC(year, month - 1 + months, 1));
+    const daysInMonth = new Date(
+      Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)
+    ).getUTCDate();
+    const clampedDay = Math.min(day, daysInMonth);
+    return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+  }
+
+  function chartRangeDayNumber(dateKey) {
+    const [year, month, day] = String(dateKey || "").split("-").map(Number);
+    return Date.UTC(year, month - 1, day) / 86400000;
+  }
+
+  function effectiveMainChartRange() {
+    const textValue = chartRangeText ? chartRangeText.value.trim() : "";
+    if (textValue) {
+      const api = window.VpaChartRange;
+      if (!api) return { error: "區間解析元件尚未載入，請重新整理頁面再試" };
+      const parsed = api.parseChartRangeText(textValue);
+      if (!parsed) {
+        return {
+          error: "文字無法解析，請輸入如 2024-04-24~2025-07-18（也接受 [2024/04/24-2025/07/18]）",
+        };
+      }
+      return { from: parsed.from, to: parsed.to };
+    }
+    const from = chartRangeFrom ? chartRangeFrom.value : "";
+    const to = chartRangeTo ? chartRangeTo.value : "";
+    if (!from || !to) return { error: "請用日曆選起訖日期，或在文字欄輸入區間" };
+    if (!isChartRangeDateValue(from) || !isChartRangeDateValue(to)) {
+      return { error: "日期不正確（可能不存在，如 2 月 30 日）" };
+    }
+    if (from > to) return { error: "起始日期必須早於或等於結束日期" };
+    return { from, to };
+  }
+
+  function refreshMainChartRangePreview() {
+    if (!chartRangePreview) return;
+    const eff = effectiveMainChartRange();
+    chartRangeError.textContent = eff.error || "";
+    if (!eff.from) {
+      chartRangePreview.textContent = "尚未選定區間";
+      chartRangePreview.classList.add("is-empty");
+      return;
+    }
+    chartRangePreview.classList.remove("is-empty");
+    chartRangePreview.textContent = `將定位：${eff.from} ~ ${eff.to}`;
+  }
+
+  function syncMainRangeTextFromDates() {
+    const from = chartRangeFrom.value;
+    const to = chartRangeTo.value;
+    if (CHART_RANGE_DATE_RE.test(from) && CHART_RANGE_DATE_RE.test(to)) {
+      chartRangeText.value = `${from}~${to}`;
+    }
+    refreshMainChartRangePreview();
+  }
+
+  function syncMainRangeDatesFromText() {
+    const api = window.VpaChartRange;
+    const parsed = api ? api.parseChartRangeText(chartRangeText.value) : null;
+    if (parsed) {
+      chartRangeFrom.value = parsed.from;
+      chartRangeTo.value = parsed.to;
+    }
+    refreshMainChartRangePreview();
+  }
+
+  function openMainChartRangeDialog() {
+    if (!chartRangeDialog || !chartRangeBackdrop) return;
+    chartRangeReturnFocus = document.activeElement;
+    hideNotePreview();
+    hideNoteMenu();
+    const endISO = state.bars.length
+      ? localDateKey(state.bars[state.bars.length - 1].time)
+      : todayDateKey();
+    chartRangeFrom.value = shiftChartRangeMonths(endISO, -3);
+    chartRangeTo.value = endISO;
+    chartRangeText.value = `${chartRangeFrom.value}~${endISO}`;
+    chartRangeError.textContent = "";
+    chartRangeBackdrop.classList.remove("hidden");
+    chartRangeDialog.classList.remove("hidden");
+    refreshMainChartRangePreview();
+    chartRangeFrom.focus();
+  }
+
+  function closeMainChartRangeDialog() {
+    if (chartRangeBackdrop) chartRangeBackdrop.classList.add("hidden");
+    if (chartRangeDialog) chartRangeDialog.classList.add("hidden");
+    const target = chartRangeReturnFocus;
+    chartRangeReturnFocus = null;
+    if (target && typeof target.focus === "function") {
+      try {
+        target.focus();
+      } catch (_) {}
+    }
+  }
+
+  async function jumpMainChartToRange(fromKey, toKey) {
+    if (!isChartRangeDateValue(fromKey) || !isChartRangeDateValue(toKey) || fromKey > toKey) {
+      showToast(`區間無效：${fromKey} ~ ${toKey}`);
+      return false;
+    }
+    if (!state.bars.length) {
+      showToast("尚未載入線圖資料");
+      return false;
+    }
+    const symbol = state.symbol;
+    const interval = state.interval;
+    const seq = ++state.olderBarsSeq;
+    state.loadingOlderBars = true;
+    try {
+      let pages = 0;
+      while (
+        pages < 12 &&
+        state.hasOlderBars &&
+        state.bars.length &&
+        localDateKey(state.bars[0].time) > fromKey
+      ) {
+        const before = state.bars[0].time;
+        let older;
+        try {
+          older = await fetchOlderPage(before, 3000);
+        } catch (_) {
+          break;
+        }
+        if (seq !== state.olderBarsSeq || state.symbol !== symbol || state.interval !== interval) {
+          return false;
+        }
+        if (!older.bars.length) {
+          state.hasOlderBars = false;
+          break;
+        }
+        prependOlderBars(older.bars, older.markers);
+        if (older.bars.length < 3000) state.hasOlderBars = false;
+        pages += 1;
+      }
+    } finally {
+      if (seq === state.olderBarsSeq) state.loadingOlderBars = false;
+    }
+    if (seq !== state.olderBarsSeq || state.symbol !== symbol || state.interval !== interval) {
+      return false;
+    }
+
+    applyChartSeriesData();
+    const bars = state.bars;
+    const dateKeyAt = (idx) => localDateKey(bars[idx].time);
+    let fromIdx = bars.length;
+    {
+      let lo = 0;
+      let hi = bars.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (dateKeyAt(mid) >= fromKey) {
+          fromIdx = mid;
+          hi = mid - 1;
+        } else lo = mid + 1;
+      }
+    }
+    let toIdx = -1;
+    {
+      let lo = 0;
+      let hi = bars.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (dateKeyAt(mid) <= toKey) {
+          toIdx = mid;
+          lo = mid + 1;
+        } else hi = mid - 1;
+      }
+    }
+    if (fromIdx >= bars.length || toIdx < 0) {
+      showToast(
+        `此區間沒有 ${symbol} 的 K 棒資料（已載入 ${dateKeyAt(0)} ~ ${dateKeyAt(bars.length - 1)}）`
+      );
+      updateLoadOlderLinePosition();
+      return false;
+    }
+    if (toIdx < fromIdx) {
+      const midDay = (chartRangeDayNumber(fromKey) + chartRangeDayNumber(toKey)) / 2;
+      const prevDist = Math.abs(chartRangeDayNumber(dateKeyAt(toIdx)) - midDay);
+      const nextDist = Math.abs(chartRangeDayNumber(dateKeyAt(fromIdx)) - midDay);
+      const nearest = nextDist < prevDist ? fromIdx : toIdx;
+      fromIdx = toIdx = nearest;
+    }
+
+    let winFrom = fromIdx;
+    let winTo = toIdx;
+    if (winTo - winFrom + 1 < 10) {
+      const need = 10 - (winTo - winFrom + 1);
+      winFrom -= Math.ceil(need / 2);
+      winTo += Math.floor(need / 2);
+      if (winFrom < 0) {
+        winTo -= winFrom;
+        winFrom = 0;
+      }
+      if (winTo >= bars.length) {
+        winFrom -= winTo - (bars.length - 1);
+        winTo = bars.length - 1;
+        winFrom = Math.max(0, winFrom);
+      }
+    }
+    clearBarSelection(false);
+    clearBandSelection(false);
+    // 邊界對齊首尾 K 棒的欄位邊緣（邏輯座標整數界線），區間外前後各根不露半根
+    chart.timeScale().setVisibleLogicalRange({ from: winFrom, to: winTo + 1 });
+    buildNoteStars();
+    scheduleNoteStarLayout();
+    scheduleVapRedraw();
+    updateLoadOlderLinePosition();
+    requestAnimationFrame(() => updateLoadOlderLinePosition());
+
+    const actualFrom = dateKeyAt(fromIdx);
+    const actualTo = dateKeyAt(toIdx);
+    showToast(
+      actualFrom !== fromKey || actualTo !== toKey
+        ? `已定位到 ${actualFrom} ~ ${actualTo}（指定區間無交易日或超出資料範圍，已就近夾擠）`
+        : `已定位到 ${fromKey} ~ ${toKey}`
+    );
+    return true;
+  }
+
+  function applyMainChartRangeDialog() {
+    const eff = effectiveMainChartRange();
+    if (eff.error) {
+      chartRangeError.textContent = eff.error;
+      (chartRangeText.value.trim() ? chartRangeText : chartRangeFrom).focus();
+      return;
+    }
+    closeMainChartRangeDialog();
+    jumpMainChartToRange(eff.from, eff.to);
+  }
+
+  async function copyMainChartRangeText() {
+    const eff = effectiveMainChartRange();
+    if (eff.error) {
+      chartRangeError.textContent = eff.error;
+      (chartRangeText.value.trim() ? chartRangeText : chartRangeFrom).focus();
+      return;
+    }
+    const api = window.VpaChartRange;
+    const token =
+      (api && api.formatChartRangeToken(eff.from, eff.to, "bare")) ||
+      `[${eff.from}~${eff.to}]`;
+    try {
+      await navigator.clipboard.writeText(token);
+      showToast(`已複製 ${token}，可貼進投資筆記當定位標記`);
+    } catch (_) {
+      showToast("複製失敗，請手動選取區間文字複製");
+    }
+  }
+
+  // 筆記 Hover 預覽裡的有效區間（簡潔／Wiki 寫法）包成可點連結；正式 Markdown
+  // 連結本來就是 <a>，只補上 class 與定位用的 data 屬性。解析規則與筆記頁相同。
+  function decorateChartRangeLinksInPreview(root) {
+    const api = window.VpaChartRange;
+    if (!api || !root) return;
+    root.querySelectorAll('a[href^="#vpa-chart"]').forEach((anchor) => {
+      const parsed = api.parseChartRangeHref(anchor.getAttribute("href") || "");
+      if (!parsed) return;
+      anchor.classList.add("note-chart-range");
+      anchor.dataset.chartFrom = parsed.from;
+      anchor.dataset.chartTo = parsed.to;
+      anchor.title = `定位主圖到 ${parsed.from} ~ ${parsed.to}`;
+    });
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    const textNodes = [];
+    let node;
+    while ((node = walker.nextNode())) textNodes.push(node);
+    for (const textNode of textNodes) {
+      const parent = textNode.parentElement;
+      if (!parent || parent.closest("a, code, pre")) continue;
+      const text = textNode.nodeValue || "";
+      const tokens = api
+        .findChartRangeTokens(text)
+        .filter((token) => token.kind !== "markdown");
+      if (!tokens.length) continue;
+      const frag = document.createDocumentFragment();
+      let cursor = 0;
+      for (const token of tokens) {
+        if (token.index > cursor) {
+          frag.append(document.createTextNode(text.slice(cursor, token.index)));
+        }
+        const anchor = document.createElement("a");
+        anchor.className = "note-chart-range";
+        anchor.href = api.chartRangeHref(token.from, token.to);
+        anchor.dataset.chartFrom = token.from;
+        anchor.dataset.chartTo = token.to;
+        anchor.title = `定位主圖到 ${token.from} ~ ${token.to}`;
+        anchor.textContent = text.slice(token.index, token.end);
+        frag.append(anchor);
+        cursor = token.end;
+      }
+      if (cursor < text.length) {
+        frag.append(document.createTextNode(text.slice(cursor)));
+      }
+      textNode.parentNode.replaceChild(frag, textNode);
+    }
+  }
+
+  if (btnChartRange) {
+    btnChartRange.addEventListener("click", openMainChartRangeDialog);
+  }
+  if (chartRangeDialog) {
+    const onRangeDateInput = () => {
+      if (
+        CHART_RANGE_DATE_RE.test(chartRangeFrom.value) &&
+        CHART_RANGE_DATE_RE.test(chartRangeTo.value)
+      ) {
+        syncMainRangeTextFromDates();
+      } else {
+        refreshMainChartRangePreview();
+      }
+    };
+    chartRangeFrom.addEventListener("input", onRangeDateInput);
+    chartRangeFrom.addEventListener("change", onRangeDateInput);
+    chartRangeTo.addEventListener("input", onRangeDateInput);
+    chartRangeTo.addEventListener("change", onRangeDateInput);
+    chartRangeText.addEventListener("input", syncMainRangeDatesFromText);
+    chartRangeText.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        applyMainChartRangeDialog();
+      }
+    });
+    if (chartRangePresets) {
+      chartRangePresets.addEventListener("click", (event) => {
+        const btn = event.target.closest("button[data-preset]");
+        if (!btn) return;
+        const endISO = state.bars.length
+          ? localDateKey(state.bars[state.bars.length - 1].time)
+          : todayDateKey();
+        let fromISO = endISO;
+        if (btn.dataset.preset === "1m") fromISO = shiftChartRangeMonths(endISO, -1);
+        else if (btn.dataset.preset === "3m") fromISO = shiftChartRangeMonths(endISO, -3);
+        else if (btn.dataset.preset === "6m") fromISO = shiftChartRangeMonths(endISO, -6);
+        else if (btn.dataset.preset === "ytd") fromISO = `${endISO.slice(0, 4)}-01-01`;
+        chartRangeFrom.value = fromISO;
+        chartRangeTo.value = endISO;
+        syncMainRangeTextFromDates();
+      });
+    }
+    chartRangeApply.addEventListener("click", applyMainChartRangeDialog);
+    chartRangeCopy.addEventListener("click", copyMainChartRangeText);
+    chartRangeCancel.addEventListener("click", closeMainChartRangeDialog);
+    chartRangeClose.addEventListener("click", closeMainChartRangeDialog);
+    chartRangeBackdrop.addEventListener("click", closeMainChartRangeDialog);
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (chartRangeDialog.classList.contains("hidden")) return;
+      event.stopImmediatePropagation();
+      closeMainChartRangeDialog();
+    });
+  }
+
   function isoWeekKey(dateStr) {
     const [year, month, day] = String(dateStr || "").split("-").map(Number);
     const dt = new Date(Date.UTC(year, month - 1, day));
@@ -2224,11 +2617,55 @@
     return !isMobileLayout() && !isCoarsePointer();
   }
 
+  // 把有效的時間區間 token 先換成 HTML 連結再交給 marked：否則簡潔寫法
+  // [起~訖] 裡的 ~ 會被 GFM 刪除線規則誤配（文內只要再出現一個 ~ 就會把
+  // token 切成兩半，在 GitHub 等渲染器上同樣會發生）。圍欄程式碼區塊跳過，
+  // 行內程式碼已由 findChartRangeTokens 排除；標準 Markdown 連結寫法一併換成
+  // 同一種錨點（標籤裡的 ~ 同樣編碼），文內就不會有有效的 ~ 參與誤配。
+  function linkifyChartRangeTokens(markdown) {
+    const api = window.VpaChartRange;
+    if (!api) return markdown;
+    const escapeLabel = (value) =>
+      String(value)
+        .replace(/[&<>"']/g, (ch) =>
+          ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])
+        )
+        .replace(/~/g, "&#126;");
+    let inFence = false;
+    return String(markdown || "")
+      .split("\n")
+      .map((line) => {
+        if (/^[ \t]{0,3}(`{3,}|~{3,})/.test(line)) {
+          inFence = !inFence;
+          return line;
+        }
+        if (inFence) return line;
+        const tokens = api.findChartRangeTokens(line);
+        if (!tokens.length) return line;
+        let out = "";
+        let cursor = 0;
+        for (const token of tokens) {
+          out += line.slice(cursor, token.index);
+          const rawLabel =
+            token.kind === "markdown" ? token.label : line.slice(token.index, token.end);
+          const label = escapeLabel(rawLabel);
+          out += `<a href="${api.chartRangeHref(token.from, token.to)}" class="note-chart-range" data-chart-from="${token.from}" data-chart-to="${token.to}">${label}</a>`;
+          cursor = token.end;
+        }
+        out += line.slice(cursor);
+        return out;
+      })
+      .join("\n");
+  }
+
   function renderMarkdownSafe(markdown) {
     const text = String(markdown || "");
     if (window.marked && typeof window.marked.parse === "function") {
       try {
-        const html = window.marked.parse(text, { gfm: true, breaks: true });
+        const html = window.marked.parse(linkifyChartRangeTokens(text), {
+          gfm: true,
+          breaks: true,
+        });
         if (window.DOMPurify) {
           return window.DOMPurify.sanitize(html, {
             FORBID_TAGS: ["style", "iframe", "form", "input", "button", "textarea", "select", "img"],
@@ -2497,6 +2934,7 @@
       const mdEl = document.createElement("div");
       mdEl.className = "note-preview-md";
       mdEl.innerHTML = renderMarkdownSafe(note.preview);
+      decorateChartRangeLinksInPreview(mdEl);
       noteEl.append(mdEl);
       body.append(noteEl);
     }
@@ -2728,6 +3166,15 @@
   notePreview.addEventListener("focusin", cancelHideNotePreview);
   notePreview.addEventListener("focusout", () => scheduleHideNotePreview());
   notePreview.addEventListener("click", (event) => {
+    const rangeLink = event.target.closest("a.note-chart-range");
+    if (rangeLink) {
+      event.preventDefault();
+      const from = rangeLink.dataset.chartFrom;
+      const to = rangeLink.dataset.chartTo;
+      hideNotePreview();
+      if (from && to) jumpMainChartToRange(from, to);
+      return;
+    }
     if (event.target.closest("a")) return;
     if (!notePreviewMetas || !notePreviewMetas.length) return;
     const latest = notePreviewMetas[notePreviewMetas.length - 1];

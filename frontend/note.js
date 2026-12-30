@@ -1,3 +1,12 @@
+import {
+  chartRangeHref,
+  chartRangeTokenAtOffset,
+  findChartRangeTokens,
+  formatChartRangeCore,
+  formatChartRangeToken,
+  parseChartRangeText,
+} from "./chart-range.js?v=20261230ae";
+
 (() => {
   const SYMBOL_RE = /^[A-Z0-9^][A-Z0-9._^=-]{0,31}$/;
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -5,7 +14,7 @@
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261224ac";
+  const VERSION = "20261230ae";
   const CHART_PREF_KEY = "vpa-note-chart";
   const CHART_LOCK_PREF_KEY = "vpa-note-chart-locked";
   const MODE_PREF_KEY = "vpa-note-mode";
@@ -70,6 +79,20 @@
     chartReadout: document.getElementById("note-chart-readout"),
     chartStatus: document.getElementById("note-chart-status"),
     chartSync: document.getElementById("note-chart-sync"),
+    chartJump: document.getElementById("note-chart-jump"),
+    rangeBackdrop: document.getElementById("note-range-backdrop"),
+    rangeDialog: document.getElementById("note-range-dialog"),
+    rangeTitle: document.getElementById("note-range-title"),
+    rangePresets: document.getElementById("note-range-presets"),
+    rangeFrom: document.getElementById("note-range-from"),
+    rangeTo: document.getElementById("note-range-to"),
+    rangeText: document.getElementById("note-range-text"),
+    rangeFormatRow: document.getElementById("note-range-format-row"),
+    rangePreview: document.getElementById("note-range-preview"),
+    rangeError: document.getElementById("note-range-error"),
+    rangeCancel: document.getElementById("note-range-cancel"),
+    rangeApply: document.getElementById("note-range-apply"),
+    rangeClose: document.getElementById("note-range-close"),
     chartLock: document.getElementById("note-chart-lock"),
     chartCopy: document.getElementById("note-chart-copy"),
     chartInsert: document.getElementById("note-chart-insert"),
@@ -119,6 +142,8 @@
   let exportingPdf = false;
   let printTitleRestoreTimer = null;
   let pendingExportContent = "";
+  let rangeDialogMode = "jump";
+  let rangeDialogReturnFocus = null;
 
   let saveUrl = `/api/notes/${encodeURIComponent(symbol)}/${encodeURIComponent(
     date
@@ -582,11 +607,44 @@
   // ---------------- 匯出：PDF 以列印版面存檔，HTML 產自包含單檔供手機傳閱 ----------------
   // 瀏覽器原生列印的好處是中文字型、內嵌 WebP/圖片與分頁排版都由使用者裝置
   // 處理，文字仍可搜尋選取；伺服器端產 PDF 反而要處理字型與 WebP 轉檔。
+  // 匯出渲染前把有效的區間 token 先換成連結（理由同主畫面預覽：避免 ~ 被
+  // GFM 刪除線誤配切碎 token，三種寫法一併換成同一種錨點）。圍欄區塊跳過。
+  function linkifyChartRangeTokensForPrint(markdown) {
+    let inFence = false;
+    return String(markdown || "")
+      .split("\n")
+      .map((line) => {
+        if (/^[ \t]{0,3}(`{3,}|~{3,})/.test(line)) {
+          inFence = !inFence;
+          return line;
+        }
+        if (inFence) return line;
+        const tokens = findChartRangeTokens(line);
+        if (!tokens.length) return line;
+        let out = "";
+        let cursor = 0;
+        for (const token of tokens) {
+          out += line.slice(cursor, token.index);
+          const rawLabel =
+            token.kind === "markdown" ? token.label : line.slice(token.index, token.end);
+          const label = escapeHtmlText(rawLabel).replace(/~/g, "&#126;");
+          out += `<a href="${chartRangeHref(token.from, token.to)}" data-chart-from="${token.from}" data-chart-to="${token.to}">${label}</a>`;
+          cursor = token.end;
+        }
+        out += line.slice(cursor);
+        return out;
+      })
+      .join("\n");
+  }
+
   function renderMarkdownForPrint(markdown) {
     const text = String(markdown || "");
     if (window.marked && typeof window.marked.parse === "function") {
       try {
-        const html = window.marked.parse(text, { gfm: true, breaks: true });
+        const html = window.marked.parse(linkifyChartRangeTokensForPrint(text), {
+          gfm: true,
+          breaks: true,
+        });
         if (window.DOMPurify) {
           return window.DOMPurify.sanitize(html, {
             FORBID_TAGS: [
@@ -1351,6 +1409,283 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     window.addEventListener("resize", hideNoteChartMenu);
   }
 
+  // ---------------- 時間區間定位／插入：日曆＋文字輸入對話框 ----------------
+  // 日曆欄位與文字欄位互相同步；文字欄接受純區間、[簡潔]、[[Wiki]] 與標準
+  // Markdown 連結四種寫法（解析見 chart-range.js）。插入模式把選定格式的
+  // token 放進游標處，接著直接把右側線圖定位到該區間讓使用者當場確認。
+  function shiftISODateMonths(iso, months) {
+    const [year, month, day] = String(iso || "").split("-").map(Number);
+    const target = new Date(Date.UTC(year, month - 1 + months, 1));
+    const daysInMonth = new Date(
+      Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)
+    ).getUTCDate();
+    const clampedDay = Math.min(day, daysInMonth);
+    return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+  }
+
+  function selectedRangeFormat() {
+    const checked = document.querySelector('input[name="note-range-format"]:checked');
+    return checked ? checked.value : "bare";
+  }
+
+  function effectiveChartRange() {
+    const textValue = el.rangeText ? el.rangeText.value.trim() : "";
+    if (textValue) {
+      const parsed = parseChartRangeText(textValue);
+      if (!parsed) {
+        return {
+          error: "文字無法解析，請輸入如 2024-04-24~2025-07-18（也接受 [2024/04/24-2025/07/18]）",
+        };
+      }
+      return { from: parsed.from, to: parsed.to };
+    }
+    const from = el.rangeFrom ? el.rangeFrom.value : "";
+    const to = el.rangeTo ? el.rangeTo.value : "";
+    if (!from || !to) return { error: "請用日曆選起訖日期，或在文字欄輸入區間" };
+    if (!isValidDate(from) || !isValidDate(to)) {
+      return { error: "日期不正確（可能不存在，如 2 月 30 日）" };
+    }
+    if (from > to) return { error: "起始日期必須早於或等於結束日期" };
+    return { from, to };
+  }
+
+  function refreshRangeDialogPreview() {
+    if (!el.rangePreview) return;
+    const eff = effectiveChartRange();
+    el.rangeError.textContent = eff.error || "";
+    if (!eff.from) {
+      el.rangePreview.textContent =
+        rangeDialogMode === "insert" ? "將插入：尚未選定區間" : "尚未選定區間";
+      el.rangePreview.classList.add("is-empty");
+      return;
+    }
+    el.rangePreview.classList.remove("is-empty");
+    el.rangePreview.textContent =
+      rangeDialogMode === "insert"
+        ? `將插入：${formatChartRangeToken(eff.from, eff.to, selectedRangeFormat())}`
+        : `將定位：${eff.from} ~ ${eff.to}`;
+  }
+
+  function syncRangeTextFromDates() {
+    const from = el.rangeFrom.value;
+    const to = el.rangeTo.value;
+    if (DATE_RE.test(from) && DATE_RE.test(to)) {
+      el.rangeText.value = `${from}~${to}`;
+    }
+    refreshRangeDialogPreview();
+  }
+
+  function syncRangeDatesFromText() {
+    const parsed = parseChartRangeText(el.rangeText.value);
+    if (parsed) {
+      el.rangeFrom.value = parsed.from;
+      el.rangeTo.value = parsed.to;
+    }
+    refreshRangeDialogPreview();
+  }
+
+  function openNoteRangeDialog(mode) {
+    if (!el.rangeDialog || !el.rangeBackdrop) {
+      showToast("區間定位元件未載入，請重新整理頁面");
+      return;
+    }
+    rangeDialogReturnFocus = document.activeElement;
+    rangeDialogMode = mode === "insert" ? "insert" : "jump";
+    el.rangeTitle.textContent =
+      rangeDialogMode === "insert" ? "插入時間區間連結" : "定位時間區間";
+    if (el.rangeApply) {
+      el.rangeApply.textContent =
+        rangeDialogMode === "insert" ? "插入並定位" : "定位到區間";
+    }
+    if (el.rangeFormatRow) {
+      el.rangeFormatRow.classList.toggle("hidden", rangeDialogMode !== "insert");
+    }
+
+    let initial = null;
+    if (editorApi && typeof editorApi.getChartRangeAtCursor === "function") {
+      initial = editorApi.getChartRangeAtCursor();
+    }
+    if (!initial) {
+      const barRange =
+        chartApi && typeof chartApi.getBarDateRange === "function"
+          ? chartApi.getBarDateRange()
+          : null;
+      const endISO = (barRange && barRange.toDate) || date;
+      initial = { from: shiftISODateMonths(endISO, -3), to: endISO };
+    }
+    el.rangeFrom.value = initial.from;
+    el.rangeTo.value = initial.to;
+    el.rangeText.value = formatChartRangeCore(initial.from, initial.to);
+    el.rangeError.textContent = "";
+
+    el.rangeBackdrop.classList.remove("hidden");
+    el.rangeDialog.classList.remove("hidden");
+    refreshRangeDialogPreview();
+    if (el.rangeFrom) el.rangeFrom.focus();
+  }
+
+  function closeNoteRangeDialog() {
+    if (el.rangeBackdrop) el.rangeBackdrop.classList.add("hidden");
+    if (el.rangeDialog) el.rangeDialog.classList.add("hidden");
+    const target = rangeDialogReturnFocus;
+    rangeDialogReturnFocus = null;
+    if (target && typeof target.focus === "function") {
+      try {
+        target.focus();
+        return;
+      } catch (_) {}
+    }
+    focusEditor();
+  }
+
+  function insertRangeIntoFallback(text) {
+    const ta = el.fallback;
+    const caret = ta.selectionStart != null ? ta.selectionStart : ta.value.length;
+    const lineStart = ta.value.lastIndexOf("\n", caret - 1) + 1;
+    const nextBreak = ta.value.indexOf("\n", caret);
+    const lineEnd = nextBreak < 0 ? ta.value.length : nextBreak;
+    const line = ta.value.slice(lineStart, lineEnd);
+    const token = chartRangeTokenAtOffset(findChartRangeTokens(line), caret - lineStart);
+    let from;
+    let to;
+    if (token) {
+      from = lineStart + token.index;
+      to = lineStart + token.end;
+    } else {
+      from = ta.selectionStart != null ? ta.selectionStart : caret;
+      to = ta.selectionEnd != null ? ta.selectionEnd : caret;
+    }
+    ta.value = ta.value.slice(0, from) + text + ta.value.slice(to);
+    const pos = from + text.length;
+    ta.selectionStart = pos;
+    ta.selectionEnd = pos;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.focus();
+  }
+
+  function applyNoteRangeDialog() {
+    const eff = effectiveChartRange();
+    if (eff.error) {
+      if (el.rangeError) el.rangeError.textContent = eff.error;
+      const focusTarget = el.rangeText.value.trim() ? el.rangeText : el.rangeFrom;
+      if (focusTarget) focusTarget.focus();
+      return;
+    }
+    const mode = rangeDialogMode;
+    if (mode === "insert") {
+      const token = formatChartRangeToken(eff.from, eff.to, selectedRangeFormat());
+      if (!token) return;
+      if (usingFallback) {
+        insertRangeIntoFallback(token);
+      } else if (editorApi && typeof editorApi.insertChartRange === "function") {
+        editorApi.insertChartRange(token);
+      } else {
+        showToast("編輯器尚未載入，無法插入區間連結");
+        return;
+      }
+    }
+    closeNoteRangeDialog();
+    jumpChartToRange({ from: eff.from, to: eff.to });
+  }
+
+  async function jumpChartToRange(range) {
+    if (!range || !range.from || !range.to) return;
+    if (!chartApi || typeof chartApi.jumpToDateRange !== "function") {
+      showToast("線圖尚未載入，無法定位");
+      return;
+    }
+    // 手機版線圖是全螢幕覆蓋層、桌面版可能被收合：先把圖叫出來再定位，
+    // 否則定位發生在看不見的畫面上，使用者會以為沒有反應。
+    if (isMobileLayout()) openChartOverlay();
+    else if (el.workspace.classList.contains("chart-collapsed")) setChartCollapsed(false);
+    if (chartLoading) {
+      showToast("線圖載入中，請稍候再定位");
+      return;
+    }
+    let res;
+    try {
+      res = await chartApi.jumpToDateRange(range.from, range.to);
+    } catch (err) {
+      showToast(`定位失敗：${err.message}`);
+      return;
+    }
+    if (res && res.ok) {
+      const clamped = res.fromDate !== range.from || res.toDate !== range.to;
+      showToast(
+        clamped
+          ? `已定位到 ${res.fromDate} ~ ${res.toDate}（指定區間無交易日或超出資料範圍，已就近夾擠）`
+          : `已定位到 ${range.from} ~ ${range.to}`
+      );
+      return;
+    }
+    if (res && res.reason === "loading") {
+      showToast("線圖載入中，請稍候再定位");
+    } else if (res && res.reason === "no-data") {
+      const loaded = res.range;
+      showToast(
+        loaded
+          ? `此區間沒有 ${symbol} 的 K 棒資料（已載入 ${loaded.fromDate} ~ ${loaded.toDate}）`
+          : `此區間沒有 ${symbol} 的 K 棒資料`
+      );
+    } else if (res && res.reason === "invalid") {
+      showToast(`區間無效：${range.from} ~ ${range.to}`);
+    }
+    // stale：定位期間切了週期或同步，畫面已在別的資料上，靜默不提示
+  }
+
+  function setupRangeDialog() {
+    if (!el.rangeDialog) return;
+    const onDateInput = () => {
+      if (DATE_RE.test(el.rangeFrom.value) && DATE_RE.test(el.rangeTo.value)) {
+        syncRangeTextFromDates();
+      } else {
+        refreshRangeDialogPreview();
+      }
+    };
+    el.rangeFrom.addEventListener("input", onDateInput);
+    el.rangeFrom.addEventListener("change", onDateInput);
+    el.rangeTo.addEventListener("input", onDateInput);
+    el.rangeTo.addEventListener("change", onDateInput);
+    el.rangeText.addEventListener("input", syncRangeDatesFromText);
+    el.rangeText.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        applyNoteRangeDialog();
+      }
+    });
+    document
+      .querySelectorAll('input[name="note-range-format"]')
+      .forEach((radio) => radio.addEventListener("change", refreshRangeDialogPreview));
+    if (el.rangePresets) {
+      el.rangePresets.addEventListener("click", (event) => {
+        const btn = event.target.closest("button[data-preset]");
+        if (!btn) return;
+        const barRange =
+          chartApi && typeof chartApi.getBarDateRange === "function"
+            ? chartApi.getBarDateRange()
+            : null;
+        const endISO = (barRange && barRange.toDate) || date;
+        let fromISO = endISO;
+        if (btn.dataset.preset === "1m") fromISO = shiftISODateMonths(endISO, -1);
+        else if (btn.dataset.preset === "3m") fromISO = shiftISODateMonths(endISO, -3);
+        else if (btn.dataset.preset === "6m") fromISO = shiftISODateMonths(endISO, -6);
+        else if (btn.dataset.preset === "ytd") fromISO = `${endISO.slice(0, 4)}-01-01`;
+        el.rangeFrom.value = fromISO;
+        el.rangeTo.value = endISO;
+        syncRangeTextFromDates();
+      });
+    }
+    if (el.rangeApply) el.rangeApply.addEventListener("click", applyNoteRangeDialog);
+    if (el.rangeCancel) el.rangeCancel.addEventListener("click", closeNoteRangeDialog);
+    if (el.rangeClose) el.rangeClose.addEventListener("click", closeNoteRangeDialog);
+    if (el.rangeBackdrop) el.rangeBackdrop.addEventListener("click", closeNoteRangeDialog);
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (el.rangeDialog.classList.contains("hidden")) return;
+      closeNoteRangeDialog();
+    });
+  }
+
   function insertIntoFallback(text) {
     const pos = el.fallback.selectionEnd ?? el.fallback.value.length;
     el.fallback.value =
@@ -1539,6 +1874,18 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       await insertImageBlob(image, image.name);
     });
 
+    // 純文字模式沒有上色高亮，但雙擊仍可定位「游標所在行」的有效區間
+    el.fallback.addEventListener("dblclick", () => {
+      const caret = el.fallback.selectionStart;
+      if (caret == null) return;
+      const lineStart = el.fallback.value.lastIndexOf("\n", caret - 1) + 1;
+      const nextBreak = el.fallback.value.indexOf("\n", caret);
+      const lineEnd = nextBreak < 0 ? el.fallback.value.length : nextBreak;
+      const line = el.fallback.value.slice(lineStart, lineEnd);
+      const token = chartRangeTokenAtOffset(findChartRangeTokens(line), caret - lineStart);
+      if (token) jumpChartToRange({ from: token.from, to: token.to });
+    });
+
     showToast(
       reason
         ? `即時預覽載入失敗，已切換為 Markdown 純文字模式（${reason}）`
@@ -1553,6 +1900,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
         parent: el.editorHost,
         value: lastSaved,
         onChange: () => markDirty(),
+        onChartRangeJump: (range) => jumpChartToRange(range),
       });
       usingFallback = false;
       el.editorHost.classList.remove("hidden");
@@ -1792,6 +2140,9 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
     if (el.chartLock) {
       el.chartLock.addEventListener("click", () => setChartLocked(!chartLocked));
     }
+    if (el.chartJump) {
+      el.chartJump.addEventListener("click", () => openNoteRangeDialog("jump"));
+    }
     if (el.chartCopy) el.chartCopy.addEventListener("click", copyChartSnapshot);
     if (el.chartInsert) el.chartInsert.addEventListener("click", insertChartSnapshot);
     updateChartCaptureButtons();
@@ -1807,6 +2158,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       else if (cmd === "strike") editorApi.wrap("~~", "~~", "刪除線");
       else if (cmd === "code") editorApi.wrap("`", "`", "程式碼");
       else if (cmd === "link") editorApi.link();
+      else if (cmd === "chart-range") openNoteRangeDialog("insert");
       else if (cmd === "image") el.imageInput.click();
       else editorApi.block(cmd);
     });
@@ -1938,6 +2290,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
 
     setupChartControls();
     setupToolbar();
+    setupRangeDialog();
     setupNoteChartMenu();
     setupPdfExport();
     initChart();

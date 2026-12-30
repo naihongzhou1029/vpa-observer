@@ -341,6 +341,12 @@ button, input, select {
   font-weight: 600;
 }
 
+/* 日期區間定位與週期切換同屬時間概念，放在週期群組旁邊（窄螢幕時跟隨中央列橫向捲動） */
+#btn-chart-range {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .toggle-chip {
   display: inline-flex;
   align-items: center;
@@ -1279,6 +1285,23 @@ body.wl-dragging {
   color: #7dd3fc;
 }
 
+/* 筆記預覽裡的時間區間連結：點擊直接把主圖定位到該區間（見 app.js） */
+.note-preview-md .note-chart-range {
+  padding: 0 4px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.note-preview-md .note-chart-range:hover {
+  background: rgba(56, 189, 248, 0.3);
+  color: #e0f2fe;
+}
+
 .note-preview-md table {
   width: 100%;
   border-collapse: collapse;
@@ -1317,6 +1340,161 @@ body.wl-dragging {
 .note-preview-footer strong {
   color: #fbbf24;
   font-weight: 600;
+}
+
+/* ---------- 時間區間定位對話框（日曆＋文字輸入） ---------- */
+
+.chart-range-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 36;
+  background: rgba(3, 7, 14, 0.55);
+}
+
+.chart-range-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 37;
+  transform: translate(-50%, -50%);
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  padding: 14px 16px 12px;
+  background: #111827;
+  border: 1px solid #3b4a63;
+  border-radius: 12px;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.7);
+  color: var(--text-primary);
+  color-scheme: dark;
+}
+
+.chart-range-dialog.hidden,
+.chart-range-backdrop.hidden {
+  display: none;
+}
+
+.chart-range-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chart-range-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.chart-range-desc {
+  margin: 6px 0 10px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.chart-range-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chart-range-presets button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chart-range-presets button:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+
+.chart-range-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.chart-range-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.chart-range-fields .chart-range-field {
+  margin-bottom: 0;
+}
+
+.chart-range-field input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-main);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.chart-range-field input:focus {
+  border-color: var(--accent);
+}
+
+.chart-range-preview {
+  min-height: 34px;
+  margin-bottom: 4px;
+  padding: 7px 9px;
+  border: 1px dashed rgba(56, 189, 248, 0.4);
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  color: #7dd3fc;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.chart-range-preview.is-empty {
+  border-color: var(--border);
+  background: var(--bg-main);
+  color: var(--text-muted);
+}
+
+.chart-range-error {
+  min-height: 18px;
+  margin-bottom: 6px;
+  color: #fca5a5;
+  font-size: 12.5px;
+}
+
+.chart-range-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-range-actions-spacer {
+  flex: 1;
+}
+
+@media (max-width: 480px) {
+  .chart-range-fields {
+    grid-template-columns: 1fr;
+  }
 }
 
 .note-menu-backdrop {
@@ -1505,9 +1683,18 @@ body.wl-dragging {
   padding-bottom: calc(6px + env(safe-area-inset-bottom));
 }
 
-/* Topbar scroll rows on narrow screens */
+/* Topbar scroll rows on narrow screens：寬度不足時中央／右側列各自橫向捲動，
+   不讓溢出的內容蓋住隔壁列（例如週期群組旁的定位區間按鈕） */
 .topbar-center, .topbar-right {
   min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.topbar-center::-webkit-scrollbar,
+.topbar-right::-webkit-scrollbar {
+  display: none;
 }
 
 /* ---- ≤1100px: topbar wraps into two rows ---- */

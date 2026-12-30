@@ -10,7 +10,7 @@
   <title>投資筆記 · VPA-Observer</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
   <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/note.css?v=20261224ac" />
+  <link rel="stylesheet" href="/static/note.css?v=20261230ae" />
   <script type="importmap">
     {
       "imports": {
@@ -79,6 +79,7 @@
           <button type="button" class="note-tool-btn" data-cmd="hr" title="分隔線">―</button>
           <span class="note-tool-sep"></span>
           <button type="button" class="note-tool-btn" data-cmd="link" title="連結（Ctrl/Cmd+K）">🔗</button>
+          <button type="button" class="note-tool-btn" data-cmd="chart-range" title="插入時間區間連結（日曆或文字輸入，雙擊區間即可定位右側線圖）">📅 區間</button>
           <button type="button" class="note-tool-btn" data-cmd="image" title="插入圖片">🖼</button>
         </div>
         <div class="note-toolbar-tail">
@@ -107,6 +108,7 @@
           <button type="button" data-tf="1mo">月K</button>
         </div>
         <div class="note-chart-actions">
+          <button type="button" id="note-chart-jump" class="note-chart-capture-btn" title="跳到指定時間區間（日曆或文字輸入，不改筆記內文）">📅 定位</button>
           <button type="button" id="note-chart-lock" class="note-chart-capture-btn" aria-pressed="false" title="鎖住目前的時間窗與 K 棒寬度，避免寫筆記時誤觸拖曳或縮放推走畫面">🔓 鎖定頁面</button>
           <button type="button" id="note-chart-copy" class="note-chart-capture-btn" title="把右側線圖目前畫面（含時間窗、價位帶、加註標籤與圖例）複製成圖片到剪貼簿，供其他工具後製" disabled>📋 複製</button>
           <button type="button" id="note-chart-insert" class="note-chart-capture-btn is-primary" title="把右側線圖目前畫面快照成圖片，直接貼到筆記游標所在處" disabled>⬅️ 使用</button>
@@ -129,7 +131,7 @@
   </main>
 
   <footer class="note-footer">
-    <span id="note-hint" class="note-hint">自動儲存 · Ctrl/Cmd+S 立即儲存 · 輸入 - 或 1. 即時渲染 · 游標移到語法上可看到原始 Markdown · 貼上圖片會壓縮後嵌入 · 右上「匯出」選 HTML（手機傳閱）或 PDF（列印）</span>
+    <span id="note-hint" class="note-hint">自動儲存 · Ctrl/Cmd+S 立即儲存 · 輸入 - 或 1. 即時渲染 · 游標移到語法上可看到原始 Markdown · 雙擊 [2024-04-24~2025-07-18] 區間（或 Cmd/Ctrl+點擊）把右側線圖定位到該區間 · 貼上圖片會壓縮後嵌入 · 右上「匯出」選 HTML（手機傳閱）或 PDF（列印）</span>
     <span id="note-stats" class="note-stats"></span>
   </footer>
 
@@ -156,11 +158,43 @@
     <button type="button" id="note-export-landscape" class="note-chart-menu-item" role="menuitem">▭ 橫式 PDF（A4）<span class="note-export-recommend hidden">建議</span></button>
   </div>
 
+  <div id="note-range-backdrop" class="note-range-backdrop hidden"></div>
+  <div id="note-range-dialog" class="note-range-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="note-range-title">
+    <div class="note-range-head">
+      <div id="note-range-title" class="note-range-title">定位時間區間</div>
+      <button type="button" id="note-range-close" class="note-chart-icon" title="關閉">✕</button>
+    </div>
+    <p class="note-range-desc">用日曆選起訖日期，或直接在文字欄輸入區間；兩邊會互相同步。插入後也可隨時改文字，或雙擊內文裡的區間直接定位。</p>
+    <div id="note-range-presets" class="note-range-presets">
+      <button type="button" data-preset="1m">最近一個月</button>
+      <button type="button" data-preset="3m">最近三個月</button>
+      <button type="button" data-preset="6m">最近半年</button>
+      <button type="button" data-preset="ytd">今年以來</button>
+    </div>
+    <div class="note-range-fields">
+      <label class="note-range-field"><span>起始日期</span><input type="date" id="note-range-from" /></label>
+      <label class="note-range-field"><span>結束日期</span><input type="date" id="note-range-to" /></label>
+    </div>
+    <label class="note-range-field"><span>文字輸入</span><input type="text" id="note-range-text" autocomplete="off" spellcheck="false" placeholder="2024-04-24~2025-07-18（也接受 [2024/04/24-2025/07/18]）" /></label>
+    <div id="note-range-format-row" class="note-range-formats">
+      <span class="note-range-formats-label">插入格式</span>
+      <label><input type="radio" name="note-range-format" value="bare" checked /> 簡潔 [起~訖]</label>
+      <label><input type="radio" name="note-range-format" value="markdown" /> 標準 Markdown 連結</label>
+      <label><input type="radio" name="note-range-format" value="wiki" /> WikiLink [[起~訖]]</label>
+    </div>
+    <div id="note-range-preview" class="note-range-preview"></div>
+    <div id="note-range-error" class="note-range-error" aria-live="polite"></div>
+    <div class="note-range-actions">
+      <button type="button" id="note-range-cancel" class="note-btn">取消</button>
+      <button type="button" id="note-range-apply" class="note-btn note-range-primary">定位到區間</button>
+    </div>
+  </div>
+
   <div id="note-toast" class="note-toast hidden"></div>
 
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
-  <script type="module" src="/static/note.js?v=20261224ac"></script>
+  <script type="module" src="/static/note.js?v=20261230ae"></script>
 </body>
 </html>

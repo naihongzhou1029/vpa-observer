@@ -15,6 +15,10 @@ import {
   drawSelection,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import {
+  chartRangeTokenAtOffset,
+  findChartRangeTokens,
+} from "./chart-range.js?v=20261230ae";
 
 const HEADING_RE = /^(#{1,6})(?:[ \t]+|$)/;
 const BULLET_RE = /^([ \t]*)([-*+])([ \t]+)/;
@@ -266,6 +270,37 @@ function scanInline(text, base, blocked, out, touched, covers) {
     const from = base + match.index + lead;
     const to = from + match[0].length - lead;
     pushPair(from, to, from + 1, to - 1, "cm-live-em");
+  }
+
+  // 時間區間連結（見 chart-range.js）：只有日期組合合法的區間才上色，無效者
+  // 維持一般文字。標準 Markdown 形式比照一般連結藏起語法外殼、游標碰到時
+  // 露出原始 Markdown；簡潔／Wiki 形式保留方括號原樣只上色（沒有可藏的外殼）。
+  for (const token of findChartRangeTokens(text)) {
+    const from = base + token.index;
+    const to = base + token.end;
+    if (overlapsBlocked(blocked, from, to)) continue;
+    const attrs = {
+      title: `${token.from} ~ ${token.to}（雙擊或 Cmd/Ctrl+點擊定位右側線圖）`,
+      "data-chart-from": token.from,
+      "data-chart-to": token.to,
+    };
+    if (token.kind === "markdown") {
+      if (touched(from, to)) continue;
+      const textStart = base + token.textStart;
+      const textEnd = base + token.textEnd;
+      out.push(
+        Decoration.mark({ class: "cm-live-chart-range", attributes: attrs }).range(
+          textStart,
+          textEnd
+        )
+      );
+      out.push(hiddenRange(from, textStart), hiddenRange(textEnd, to));
+    } else {
+      out.push(
+        Decoration.mark({ class: "cm-live-chart-range", attributes: attrs }).range(from, to)
+      );
+    }
+    blocked.push([from, to]);
   }
 
   LINK_RE.lastIndex = 0;
@@ -606,9 +641,68 @@ function continueList(view, isEnter) {  if (!isEnter) return false;
   return false;
 }
 
-export function createNoteEditor({ parent, value = "", onChange } = {}) {
+export function createNoteEditor({ parent, value = "", onChange, onChartRangeJump } = {}) {
   const modeCompartment = new Compartment();
   const liveExtension = [livePreviewField, imageAtomicRanges, EditorView.lineWrapping];
+
+  // 點擊位置（或游標）落在的時間區間 token：以該行原文重新解析，觸發與
+  // 上色用同一份規則，程式碼區塊內的字串不會被誤判成可點擊的區間。
+  function lineInFence(doc, lineNumber) {
+    let inFence = false;
+    for (let n = 1; n < lineNumber; n += 1) {
+      if (FENCE_RE.test(doc.line(n).text)) inFence = !inFence;
+    }
+    return inFence;
+  }
+
+  function chartRangeAt(doc, pos) {
+    if (pos == null || pos < 0 || pos > doc.length) return null;
+    const line = doc.lineAt(pos);
+    if (lineInFence(doc, line.number) || FENCE_RE.test(line.text)) return null;
+    const token = chartRangeTokenAtOffset(
+      findChartRangeTokens(line.text),
+      pos - line.from
+    );
+    if (!token) return null;
+    return {
+      ...token,
+      docFrom: line.from + token.index,
+      docTo: line.from + token.end,
+    };
+  }
+
+  function chartRangeAtPoint(view, event) {
+    let pos = null;
+    try {
+      pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+    } catch (_) {
+      pos = null;
+    }
+    return chartRangeAt(view.state.doc, pos);
+  }
+
+  // 雙擊定位右側線圖（雙擊在編輯器裡原本是選字，區間 token 上改為跳圖）；
+  // Cmd/Ctrl+點擊比照連結慣例，單擊即可跳。兩種模式（預覽／原文）都生效，
+  // 因為 handler 註冊在 modeCompartment 之外、不隨模式切換移除。
+  const chartRangeJumpHandlers = EditorView.domEventHandlers({
+    dblclick(event, view) {
+      if (typeof onChartRangeJump !== "function") return false;
+      const token = chartRangeAtPoint(view, event);
+      if (!token) return false;
+      event.preventDefault();
+      onChartRangeJump({ from: token.from, to: token.to, label: token.label, kind: token.kind });
+      return true;
+    },
+    mousedown(event, view) {
+      if (typeof onChartRangeJump !== "function") return false;
+      if (!(event.metaKey || event.ctrlKey) || event.button !== 0) return false;
+      const token = chartRangeAtPoint(view, event);
+      if (!token) return false;
+      event.preventDefault();
+      onChartRangeJump({ from: token.from, to: token.to, label: token.label, kind: token.kind });
+      return true;
+    },
+  });
 
   const view = new EditorView({
     parent,
@@ -620,6 +714,7 @@ export function createNoteEditor({ parent, value = "", onChange } = {}) {
         drawSelection(),
         noteFocusField,
         focusWatcher,
+        chartRangeJumpHandlers,
         EditorState.allowMultipleSelections.of(true),
         keymap.of([
           {
@@ -694,6 +789,25 @@ export function createNoteEditor({ parent, value = "", onChange } = {}) {
         selection: { anchor: end },
         scrollIntoView: scroll,
       });
+    },
+    getChartRangeAtCursor() {
+      const token = chartRangeAt(view.state.doc, view.state.selection.main.head);
+      return token
+        ? { from: token.from, to: token.to, index: token.docFrom, end: token.docTo, kind: token.kind, label: token.label }
+        : null;
+    },
+    // 插入時間區間 token；游標正落在既有 token 裡時整段替換，避免重複出現兩個定位。
+    insertChartRange(text) {
+      const current = view.state;
+      const range = current.selection.main;
+      const atCursor = chartRangeAt(current.doc, range.head);
+      const from = atCursor ? atCursor.docFrom : range.from;
+      const to = atCursor ? atCursor.docTo : range.to;
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: { anchor: from + text.length },
+      });
+      view.focus();
     },
     getMode: () => mode,
     setMode(next, focusEditor = true) {

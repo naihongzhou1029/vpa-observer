@@ -1085,7 +1085,9 @@ export function createNoteChart({
       const bar = state.barMap.get(time);
       if (!bar) continue;
       const xBar = timeScaleApi.timeToCoordinate(time);
-      if (xBar == null || xBar < -60 || xBar > plotRight + 60) continue;
+      // 可見範圍外的加註整根不畫（藥丸也不夾回畫面邊緣顯示）：範圍外的價格／
+      // 日期標籤只是雜訊，要看就把可見範圍拉大到涵蓋該根 K 棒，標籤自然出現。
+      if (xBar == null || xBar < 0 || xBar > plotRight) continue;
       const annotated = annotatedByTime.get(time) || new Set();
       const isHover = !!hoverBar && hoverBar.time === time;
       const priceFields = ["open", "high", "low", "close"].filter(
@@ -1144,7 +1146,9 @@ export function createNoteChart({
     ctx.restore();
   }
 
-  // 總量與買盤佔比標籤：直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）。
+  // 總量與買盤標籤：直接標在選取價位帶下緣下方、靠右端（價位帶範圍本身已在右側標價，不再另寫一行）。
+  // 買盤佔比與絕對量並列，跨價位帶比較買盤絕對值時不必心算；
+  // 絕對量以顯示的整數百分比乘總量計算。
   // 必須在進帳量柱與進帳日 K 棒重畫（drawBandVolumeOverlay）之後才畫，否則標籤會被重畫的 K 棒蓋住。
   function drawBandTotalLabel(ctx, band, plotRight, total, buyShare) {
     if (total == null || !Number.isFinite(total)) return;
@@ -1159,10 +1163,11 @@ export function createNoteChart({
       total > 0 && buyShare != null && Number.isFinite(buyShare)
         ? Math.max(0, Math.min(100, Math.round(buyShare * 100)))
         : null;
+    const totalText = formatMetricValue(total, state.volumeMetric, state.symbol);
     const label =
       buyPct == null
-        ? `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}`
-        : `總量 ${formatMetricValue(total, state.volumeMetric, state.symbol)}（買 ${buyPct}%）`;
+        ? `總量 ${totalText}`
+        : `總量 ${totalText}（買 ${buyPct}%，${formatMetricValue(total * (buyPct / 100), state.volumeMetric, state.symbol)}）`;
     const tw = ctx.measureText(label).width;
     const w = tw + 16;
     const h = fontPx + 8;
@@ -2489,6 +2494,158 @@ export function createNoteChart({
     updateLegend(state.focusBar);
   }
 
+  // ---------------- 跳到指定日期區間（筆記內文的時間區間連結） ----------------
+  // 日期鍵是定寬 YYYY-MM-DD，字串比較即時間先後；以交易市場當地日期對應 K 棒，
+  // 區間起點早於已載入範圍時先往前補頁（每頁 CHART_PAGE_SIZE 根、最多 20 頁），
+  // 補不到就停在最早可用的 K 棒並在回傳值標明實際涵蓋的日期，讓呼叫端提示。
+  function barDateKeyAt(idx) {
+    return localDateKey(state.bars[idx].time, state.market);
+  }
+
+  function firstBarIndexOnOrAfterDate(dateKey) {
+    let lo = 0;
+    let hi = state.bars.length - 1;
+    let ans = state.bars.length;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (barDateKeyAt(mid) >= dateKey) {
+        ans = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return ans;
+  }
+
+  function lastBarIndexOnOrBeforeDate(dateKey) {
+    let lo = 0;
+    let hi = state.bars.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (barDateKeyAt(mid) <= dateKey) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
+  function chartRangeDayNumber(dateKey) {
+    const [year, month, day] = String(dateKey || "").split("-").map(Number);
+    return Date.UTC(year, month - 1, day) / 86400000;
+  }
+
+  function getBarDateRange() {
+    if (!state.bars.length) return null;
+    return {
+      fromDate: barDateKeyAt(0),
+      toDate: barDateKeyAt(state.bars.length - 1),
+    };
+  }
+
+  async function jumpToDateRange(fromDate, toDate) {
+    const fromKey = String(fromDate || "");
+    const toKey = String(toDate || "");
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(fromKey) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(toKey) ||
+      fromKey > toKey
+    ) {
+      return { ok: false, reason: "invalid" };
+    }
+    if (state.loading) return { ok: false, reason: "loading" };
+    if (!state.bars.length || !state.symbol) {
+      return { ok: false, reason: "no-data", range: getBarDateRange() };
+    }
+    const symbol = state.symbol;
+    const interval = state.interval;
+    const jumpSeq = ++state.seq;
+
+    let pages = 0;
+    while (pages < 20 && state.bars.length && barDateKeyAt(0) > fromKey) {
+      const before = state.bars[0].time;
+      let olderData;
+      try {
+        olderData = await fetchBarsJson(symbol, interval, before);
+      } catch (_) {
+        break;
+      }
+      if (jumpSeq !== state.seq || state.symbol !== symbol || state.interval !== interval) {
+        return { ok: false, reason: "stale" };
+      }
+      const olderBars = (olderData.bars || []).filter((b) => b.time < before);
+      if (!olderBars.length) break;
+      state.bars = [...olderBars, ...state.bars];
+      state.markers = [...(olderData.vpa_markers || []), ...state.markers].sort(
+        (a, b) => a.time - b.time
+      );
+      pages += 1;
+      if (olderBars.length < CHART_PAGE_SIZE) break;
+    }
+    if (!state.bars.length) return { ok: false, reason: "no-data", range: null };
+    state.barMap = new Map(state.bars.map((bar) => [bar.time, bar]));
+    applySeriesData();
+
+    let fromIdx = firstBarIndexOnOrAfterDate(fromKey);
+    let toIdx = lastBarIndexOnOrBeforeDate(toKey);
+    const loadedRange = getBarDateRange();
+    if (fromIdx >= state.bars.length || toIdx < 0) {
+      return { ok: false, reason: "no-data", range: loadedRange };
+    }
+    if (toIdx < fromIdx) {
+      // 區間內沒有交易日（例如只框到週末）：停在離區間中點最近的一根 K 棒
+      const midDay = (chartRangeDayNumber(fromKey) + chartRangeDayNumber(toKey)) / 2;
+      const prevDist = Math.abs(chartRangeDayNumber(barDateKeyAt(toIdx)) - midDay);
+      const nextDist = Math.abs(chartRangeDayNumber(barDateKeyAt(fromIdx)) - midDay);
+      const nearest = nextDist < prevDist ? fromIdx : toIdx;
+      fromIdx = toIdx = nearest;
+    }
+
+    // 可見範圍：區間貼齊畫面寬度，邊界對齊首尾 K 棒的欄位邊緣（邏輯座標的
+    // 整數界線），區間外前後各根不會露出半根；根數太少時補上下文，
+    // 避免一兩根蠟燭被拉到佔滿畫面
+    let winFrom = fromIdx;
+    let winTo = toIdx;
+    if (winTo - winFrom + 1 < 10) {
+      const need = 10 - (winTo - winFrom + 1);
+      winFrom -= Math.ceil(need / 2);
+      winTo += Math.floor(need / 2);
+      if (winFrom < 0) {
+        winTo -= winFrom;
+        winFrom = 0;
+      }
+      if (winTo >= state.bars.length) {
+        winFrom -= winTo - (state.bars.length - 1);
+        winTo = state.bars.length - 1;
+        winFrom = Math.max(0, winFrom);
+      }
+    }
+    const visFrom = winFrom;
+    const visTo = winTo + 1;
+    state.viewWindow = {
+      from: state.bars[fromIdx].time,
+      to: state.bars[toIdx].time,
+      fromFrac: visFrom - fromIdx,
+      toFrac: visTo - toIdx,
+    };
+    clearBarSelection(false);
+    clearBandSelection(false);
+    chart.timeScale().setVisibleLogicalRange({ from: visFrom, to: visTo });
+    state.focusBar = state.bars[toIdx];
+    updateLegend(state.focusBar);
+    scheduleVap();
+    return {
+      ok: true,
+      fromDate: barDateKeyAt(fromIdx),
+      toDate: barDateKeyAt(toIdx),
+      range: loadedRange,
+    };
+  }
+
   async function fetchBarsJson(requestSymbol, requestInterval, before) {
     const beforePart = before != null ? `&before=${before}` : "";
     const url = `/api/bars?symbol=${encodeURIComponent(
@@ -3385,6 +3542,8 @@ export function createNoteChart({
   return {
     load,
     chart,
+    jumpToDateRange,
+    getBarDateRange,
     getState: () => state,
     clearSelection: () => {
       clearBandSelection(true);
