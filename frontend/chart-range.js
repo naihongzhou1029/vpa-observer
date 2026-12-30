@@ -7,13 +7,13 @@
 // 直接打字而不必每次補上 href：
 //   簡潔：[2024-04-24~2025-07-18]、[2024/04/24-2025/07/18]
 //   Wiki：[[2024-04-24~2025-07-18]]（Obsidian 雙向連結的外觀）
-// 日期接受 YYYY-MM-DD 或 YYYY/MM/DD，分隔符接受 ~（及全形 〜）、..、→、至、
+// 日期接受 YYYY-MM-DD 或 YYYY/MM/DD，分隔符接受 ~（及全形 〜、～）、..、→、至、
 // –、—、-（固定寬度的日期後接 - 不會歧義）、以及前後加空白的英文字 to。
 // 只有「兩個真實存在、且起日不晚於迄日」的區間才算有效 token；無效的字串
 // （如 2025-02-30 或起訖顛倒）一律回傳 null，呼叫端當一般文字處理。
 
 const DATE_SRC = String.raw`(\d{4})([-/])(\d{2})\2(\d{2})`;
-const SEP_SRC = String.raw`(?:\s*(?:~|〜|\.\.|→|至|–|—|-)\s*|\s+to\s+)`;
+const SEP_SRC = String.raw`(?:\s*(?:~|〜|～|\.\.|→|至|–|—|-)\s*|\s+to\s+)`;
 const RANGE_SRC = `${DATE_SRC}${SEP_SRC}${DATE_SRC}`;
 const RANGE_RE = new RegExp(`^${RANGE_SRC}$`);
 const SINGLE_DATE_RE = new RegExp(`^${DATE_SRC}$`);

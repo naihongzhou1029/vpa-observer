@@ -5,8 +5,8 @@ import {
   formatChartRangeCore,
   formatChartRangeToken,
   parseChartRangeText,
-} from "./chart-range.js?v=20261230ai";
-import { nextParagraphOffset } from "./note-caret.js?v=20261230ai";
+} from "./chart-range.js?v=20261230aj";
+import { nextParagraphOffset } from "./note-caret.js?v=20261230aj";
 
 (() => {
   const SYMBOL_RE = /^[A-Z0-9^][A-Z0-9._^=-]{0,31}$/;
@@ -15,7 +15,7 @@ import { nextParagraphOffset } from "./note-caret.js?v=20261230ai";
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261230ai";
+  const VERSION = "20261230aj";
   const CHART_PREF_KEY = "vpa-note-chart";
   const CHART_LOCK_PREF_KEY = "vpa-note-chart-locked";
   const MODE_PREF_KEY = "vpa-note-mode";

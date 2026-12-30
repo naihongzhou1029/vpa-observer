@@ -18,8 +18,8 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   chartRangeTokenAtOffset,
   findChartRangeTokens,
-} from "./chart-range.js?v=20261230ai";
-import { nextParagraphOffset } from "./note-caret.js?v=20261230ai";
+} from "./chart-range.js?v=20261230aj";
+import { nextParagraphOffset } from "./note-caret.js?v=20261230aj";
 
 const HEADING_RE = /^(#{1,6})(?:[ \t]+|$)/;
 const BULLET_RE = /^([ \t]*)([-*+])([ \t]+)/;
@@ -39,6 +39,8 @@ const STRIKE_RE = /~~([^~\n]+?)~~/g;
 const UNDERLINE_RE = /<u>([^<\n]+?)<\/u>/gi;
 const LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
 const LARGE_LINE = 4000;
+// 超長行是否可能含有時間區間 token 的快速測試（完整掃描前先測，避免純 Base64 行每次重繪全掃）
+const DATE_LIKE_RE = /\d{4}[-/]\d{2}[-/]\d{2}/;
 
 class GlyphWidget extends WidgetType {
   constructor(text, className) {
@@ -213,6 +215,39 @@ function scanInline(text, base, blocked, out, touched, covers) {
     return true;
   };
 
+  // 時間區間連結（見 chart-range.js）：只有日期組合合法的區間才上色，無效者
+  // 維持一般文字。標準 Markdown 形式比照一般連結藏起語法外殼、游標碰到時
+  // 露出原始 Markdown；簡潔／Wiki 形式保留方括號原樣只上色（沒有可藏的外殼）。
+  const pushChartRangeTokens = () => {
+    for (const token of findChartRangeTokens(text)) {
+      const from = base + token.index;
+      const to = base + token.end;
+      if (overlapsBlocked(blocked, from, to)) continue;
+      const attrs = {
+        title: `${token.from} ~ ${token.to}（雙擊或 Cmd/Ctrl+點擊定位右側線圖）`,
+        "data-chart-from": token.from,
+        "data-chart-to": token.to,
+      };
+      if (token.kind === "markdown") {
+        if (touched(from, to)) continue;
+        const textStart = base + token.textStart;
+        const textEnd = base + token.textEnd;
+        out.push(
+          Decoration.mark({ class: "cm-live-chart-range", attributes: attrs }).range(
+            textStart,
+            textEnd
+          )
+        );
+        out.push(hiddenRange(from, textStart), hiddenRange(textEnd, to));
+      } else {
+        out.push(
+          Decoration.mark({ class: "cm-live-chart-range", attributes: attrs }).range(from, to)
+        );
+      }
+      blocked.push([from, to]);
+    }
+  };
+
   INLINE_IMAGE_RE.lastIndex = 0;
   let match;
   while ((match = INLINE_IMAGE_RE.exec(text))) {
@@ -230,8 +265,12 @@ function scanInline(text, base, blocked, out, touched, covers) {
   }
 
   // 圖片已處理完；其餘行內標記在超長行（多半是整串 Base64）上略過，避免大量正規表示式掃描。
-  // 行內圖片不受此限制：原樣插在文字後的 Base64 圖會落在超長行上，仍須渲染成圖。
-  if (text.length > LARGE_LINE) return;
+  // 行內圖片與時間區間連結不受此限制：原樣插在文字後的 Base64 圖會落在文字同行，
+  // 該行常同時含有區間 token，須照常渲染成圖並上色，否則 token 失去可點外觀。
+  if (text.length > LARGE_LINE) {
+    if (DATE_LIKE_RE.test(text)) pushChartRangeTokens();
+    return;
+  }
 
   BR_RE.lastIndex = 0;
   while ((match = BR_RE.exec(text))) {
@@ -290,36 +329,7 @@ function scanInline(text, base, blocked, out, touched, covers) {
     blocked.push([from, from + 3], [to - 4, to]);
   }
 
-  // 時間區間連結（見 chart-range.js）：只有日期組合合法的區間才上色，無效者
-  // 維持一般文字。標準 Markdown 形式比照一般連結藏起語法外殼、游標碰到時
-  // 露出原始 Markdown；簡潔／Wiki 形式保留方括號原樣只上色（沒有可藏的外殼）。
-  for (const token of findChartRangeTokens(text)) {
-    const from = base + token.index;
-    const to = base + token.end;
-    if (overlapsBlocked(blocked, from, to)) continue;
-    const attrs = {
-      title: `${token.from} ~ ${token.to}（雙擊或 Cmd/Ctrl+點擊定位右側線圖）`,
-      "data-chart-from": token.from,
-      "data-chart-to": token.to,
-    };
-    if (token.kind === "markdown") {
-      if (touched(from, to)) continue;
-      const textStart = base + token.textStart;
-      const textEnd = base + token.textEnd;
-      out.push(
-        Decoration.mark({ class: "cm-live-chart-range", attributes: attrs }).range(
-          textStart,
-          textEnd
-        )
-      );
-      out.push(hiddenRange(from, textStart), hiddenRange(textEnd, to));
-    } else {
-      out.push(
-        Decoration.mark({ class: "cm-live-chart-range", attributes: attrs }).range(from, to)
-      );
-    }
-    blocked.push([from, to]);
-  }
+  pushChartRangeTokens();
 
   LINK_RE.lastIndex = 0;
   while ((match = LINK_RE.exec(text))) {
