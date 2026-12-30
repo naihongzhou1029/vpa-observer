@@ -5,7 +5,7 @@ import {
   formatChartRangeCore,
   formatChartRangeToken,
   parseChartRangeText,
-} from "./chart-range.js?v=20261230ae";
+} from "./chart-range.js?v=20261230ag";
 
 (() => {
   const SYMBOL_RE = /^[A-Z0-9^][A-Z0-9._^=-]{0,31}$/;
@@ -14,7 +14,7 @@ import {
   const IMAGE_QUALITY = 0.86;
   const AUTOSAVE_DELAY = 900;
   const LARGE_FILE_BYTES = 8 * 1024 * 1024;
-  const VERSION = "20261230ae";
+  const VERSION = "20261230ag";
   const CHART_PREF_KEY = "vpa-note-chart";
   const CHART_LOCK_PREF_KEY = "vpa-note-chart-locked";
   const MODE_PREF_KEY = "vpa-note-mode";
@@ -1874,6 +1874,43 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       await insertImageBlob(image, image.name);
     });
 
+    // 純文字模式同樣支援選取包覆：[、] 包括號，* 包斜體，_ 包底線，Ctrl/Cmd+B/I/U 比照預覽模式
+    el.fallback.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      const ta = el.fallback;
+      const from = ta.selectionStart != null ? ta.selectionStart : ta.value.length;
+      const to = ta.selectionEnd != null ? ta.selectionEnd : from;
+      const mod = event.ctrlKey || event.metaKey;
+      let pair = null;
+      let sample = "文字";
+      if (mod && event.key.toLowerCase() === "b") {
+        pair = ["**", "**"];
+        sample = "粗體";
+      } else if (mod && event.key.toLowerCase() === "i") {
+        pair = ["*", "*"];
+        sample = "斜體";
+      } else if (mod && event.key.toLowerCase() === "u") {
+        pair = ["<u>", "</u>"];
+        sample = "底線文字";
+      } else if (!mod && !event.altKey && (event.key === "[" || event.key === "]")) {
+        pair = ["[", "]"];
+      } else if (!mod && !event.altKey && event.key === "*") {
+        pair = ["*", "*"];
+      } else if (!mod && !event.altKey && event.key === "_") {
+        pair = ["<u>", "</u>"];
+      }
+      if (!pair) return;
+      if (!mod && from === to) return;
+      event.preventDefault();
+      const selected = ta.value.slice(from, to) || sample;
+      const insert = pair[0] + selected + pair[1];
+      ta.value = ta.value.slice(0, from) + insert + ta.value.slice(to);
+      const caret = from + insert.length;
+      ta.selectionStart = caret;
+      ta.selectionEnd = caret;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
     // 純文字模式沒有上色高亮，但雙擊仍可定位「游標所在行」的有效區間
     el.fallback.addEventListener("dblclick", () => {
       const caret = el.fallback.selectionStart;
@@ -2156,6 +2193,7 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #d8d7d2; col
       if (cmd === "bold") editorApi.wrap("**", "**", "粗體");
       else if (cmd === "italic") editorApi.wrap("*", "*", "斜體");
       else if (cmd === "strike") editorApi.wrap("~~", "~~", "刪除線");
+      else if (cmd === "underline") editorApi.wrap("<u>", "</u>", "底線文字");
       else if (cmd === "code") editorApi.wrap("`", "`", "程式碼");
       else if (cmd === "link") editorApi.link();
       else if (cmd === "chart-range") openNoteRangeDialog("insert");

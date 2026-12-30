@@ -420,6 +420,11 @@ textarea {
   text-decoration: line-through;
 }
 
+.note-tool-btn.is-underline {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .note-tool-btn.is-code {
   font-family: ui-monospace, Menlo, monospace;
   font-size: 11.5px;
@@ -950,6 +955,11 @@ textarea {
 .cm-live-strike {
   color: var(--text-muted);
   text-decoration: line-through;
+}
+
+.cm-live-underline {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .cm-live-code {

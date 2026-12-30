@@ -18,7 +18,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   chartRangeTokenAtOffset,
   findChartRangeTokens,
-} from "./chart-range.js?v=20261230ae";
+} from "./chart-range.js?v=20261230ag";
 
 const HEADING_RE = /^(#{1,6})(?:[ \t]+|$)/;
 const BULLET_RE = /^([ \t]*)([-*+])([ \t]+)/;
@@ -35,6 +35,7 @@ const BOLD_RE = /\*\*([^\n]+?)\*\*/g;
 const BOLD_ALT_RE = /__([^\n_]+?)__/g;
 const ITALIC_RE = /(^|[^*_])[*_]([^*_\n]+?)[*_](?![*_])/g;
 const STRIKE_RE = /~~([^~\n]+?)~~/g;
+const UNDERLINE_RE = /<u>([^<\n]+?)<\/u>/gi;
 const LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
 const LARGE_LINE = 4000;
 
@@ -270,6 +271,20 @@ function scanInline(text, base, blocked, out, touched, covers) {
     const from = base + match.index + lead;
     const to = from + match[0].length - lead;
     pushPair(from, to, from + 1, to - 1, "cm-live-em");
+  }
+
+  // 底線以 HTML <u> 寫入（Markdown 無原生底線語法）：預覽模式只顯示加底線的文字，
+  // 游標碰到時比照粗體露出原始標籤。內文先被粗體／斜體佔用也沒關係：只檢查
+  // 兩端標籤本身不與已佔用範圍重疊，內文與其他標記可並存（粗體加底線）。
+  UNDERLINE_RE.lastIndex = 0;
+  while ((match = UNDERLINE_RE.exec(text))) {
+    const from = base + match.index;
+    const to = from + match[0].length;
+    if (touched(from, to)) continue;
+    if (overlapsBlocked(blocked, from, from + 3) || overlapsBlocked(blocked, to - 4, to)) continue;
+    out.push(hiddenRange(from, from + 3), hiddenRange(to - 4, to));
+    out.push(markRange(from + 3, to - 4, "cm-live-underline"));
+    blocked.push([from, from + 3], [to - 4, to]);
   }
 
   // 時間區間連結（見 chart-range.js）：只有日期組合合法的區間才上色，無效者
@@ -704,6 +719,14 @@ export function createNoteEditor({ parent, value = "", onChange, onChartRangeJum
     },
   });
 
+  // 選取文字後按 [、]、*、_ 直接把選取範圍包起來（括號／斜體／底線），
+  // 不必先刪掉選取再手打兩次符號；沒有選取時回 false 照常打字。
+  function wrapSelectedInline(target, before, after) {
+    const range = target.state.selection.main;
+    if (range.empty) return false;
+    return wrapInline(target, before, after, "文字");
+  }
+
   const view = new EditorView({
     parent,
     state: EditorState.create({
@@ -724,7 +747,12 @@ export function createNoteEditor({ parent, value = "", onChange, onChartRangeJum
           },
           { key: "Mod-b", run: (target) => wrapInline(target, "**", "**", "粗體") },
           { key: "Mod-i", run: (target) => wrapInline(target, "*", "*", "斜體") },
+          { key: "Mod-u", run: (target) => wrapInline(target, "<u>", "</u>", "底線文字") },
           { key: "Mod-k", run: (target) => openLinkPrompt(target) },
+          { key: "[", run: (target) => wrapSelectedInline(target, "[", "]") },
+          { key: "]", run: (target) => wrapSelectedInline(target, "[", "]") },
+          { key: "*", run: (target) => wrapSelectedInline(target, "*", "*") },
+          { key: "_", run: (target) => wrapSelectedInline(target, "<u>", "</u>") },
           ...defaultKeymap,
           ...historyKeymap,
         ]),
